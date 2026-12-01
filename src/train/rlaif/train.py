@@ -12,6 +12,7 @@ To add a new env type:
 import asyncio
 import logging
 import os
+import warnings
 from collections import defaultdict
 from contextlib import contextmanager
 from typing import Any
@@ -94,16 +95,18 @@ class MixedRLDatasetBuilder(RLDatasetBuilder):
 @contextmanager
 def _override_lora_modules(train_mlp: bool, train_unembed: bool):
     """Temporarily patch ServiceClient to pass train_mlp/train_unembed to LoRA client creation."""
-    orig = tinker.ServiceClient.create_lora_training_client_async
-    async def patched(self, *args, **kwargs):
+    orig = tinker.ServiceClient.create_lora_training_client
+
+    def patched(self, *args, **kwargs):
         kwargs.setdefault("train_mlp", train_mlp)
         kwargs.setdefault("train_unembed", train_unembed)
-        return await orig(self, *args, **kwargs)
-    tinker.ServiceClient.create_lora_training_client_async = patched
+        return orig(self, *args, **kwargs)
+
+    tinker.ServiceClient.create_lora_training_client = patched
     try:
         yield
     finally:
-        tinker.ServiceClient.create_lora_training_client_async = orig
+        tinker.ServiceClient.create_lora_training_client = orig
 
 
 @contextmanager
@@ -281,6 +284,7 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
         config, log_path, renderer_name
     )
 
+    wandb_project = config.get("wandb_project", "character-training") if os.getenv("WANDB_API_KEY") else None
     rl_config = rl_train.Config(
         model_name=model_name,
         recipe_name="character_training_rlaif",
@@ -299,7 +303,7 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
         evaluator_builders=eval_builders,
         loss_fn="importance_sampling",
         num_substeps=config.get("num_substeps", 1),
-        wandb_project=config.get("wandb_project", "character-training"),
+        wandb_project=wandb_project,
         wandb_name=config.get("wandb_name") or run_name,
         remove_constant_reward_groups=True,
         kl_penalty_coef=config.get("kl_penalty", 0.0),
@@ -331,7 +335,16 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
         _override_lora_modules(train_mlp, train_unembed),
         _override_weight_decay(weight_decay),
         _log_true_rollout_metrics(),
+        warnings.catch_warnings(),
     ):
+        # Cookbook 0.7.1 still uses this compatibility method for checkpoint
+        # metadata and rolling checkpoint cleanup.
+        warnings.filterwarnings(
+            "ignore",
+            message=r"DEPRECATED: ServiceClient\.create_rest_client\(\) is deprecated",
+            category=FutureWarning,
+            module=r"^tinker_cookbook\.checkpoint_utils$",
+        )
         asyncio.run(rl_train.main(rl_config))
 
     step_sample_logger.finalize()

@@ -1,6 +1,8 @@
 """Tests for first-close think-tag parsing via external parser entrypoints."""
 
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 
 from tinker_cookbook.renderers.nemotron3 import Nemotron3Renderer
 from tinker_cookbook.renderers.qwen3_5 import Qwen3_5Renderer
@@ -18,6 +20,8 @@ _THINK_CLOSE_TOKEN = 3
 
 class _DummyTokenizer:
     """Minimal tokenizer for renderer parse_response tests."""
+
+    backend_tokenizer = Tokenizer(WordLevel())
 
     def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
         tokens = []

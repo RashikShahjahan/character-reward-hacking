@@ -18,8 +18,8 @@ authors = [
     { name = "Ionuț Stan" },
 ]
 dependencies = [
-    "tinker-cookbook @ git+https://github.com/thinking-machines-lab/tinker-cookbook.git@ac227ae",
-    "tinker>=0.15.0",
+    "tinker-cookbook==0.7.1",
+    "tinker==0.40.1",
     "inspect-ai>=0.3.180",
     # pinned to the commit in uv.lock (the one the post's runs used)
     "safetytooling @ git+https://github.com/safety-research/safety-tooling.git@3117839f0cdf5b4a56c8fc00299c199330ee2b2f",

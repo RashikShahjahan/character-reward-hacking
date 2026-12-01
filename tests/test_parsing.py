@@ -1,6 +1,8 @@
 """Tests for parsing utilities."""
 
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 
 from tinker_cookbook.renderers.nemotron3 import Nemotron3Renderer
 from src.utils.parsing import (
@@ -26,6 +28,8 @@ _SPECIAL_TOKENS = {
 
 class _DummyTokenizer:
     """Minimal tokenizer that recognizes the renderer's special tokens."""
+
+    backend_tokenizer = Tokenizer(WordLevel())
 
     def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
         tokens: list[int] = []

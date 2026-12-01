@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.11.*"
 resolution-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
@@ -363,8 +363,8 @@ requires-dist = [
     { name = "python-dotenv" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "safetytooling", git = "https://github.com/safety-research/safety-tooling.git?rev=3117839f0cdf5b4a56c8fc00299c199330ee2b2f" },
-    { name = "tinker", specifier = ">=0.15.0" },
-    { name = "tinker-cookbook", git = "https://github.com/thinking-machines-lab/tinker-cookbook.git?rev=ac227ae" },
+    { name = "tinker", specifier = "==0.40.1" },
+    { name = "tinker-cookbook", specifier = "==0.7.1" },
     { name = "wandb" },
 ]
 
@@ -1090,7 +1090,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or sys_platform == 'linux'" },
+    { name = "hf-xet", marker = "platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or sys_platform == 'linux'" },
     { name = "packaging" },
     { name = "pyyaml" },
     { name = "requests" },
@@ -2214,6 +2214,16 @@ wheels = [
 ]
 
 [[package]]
+name = "pyrage"
+version = "1.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/15/a4/612910dbedf7d9fb24ec58474849438b6f88e078e1a100f73a54a605d228/pyrage-1.4.0.tar.gz", hash = "sha256:545bf188e8d217ec88c32bc8e8bf56026c8c0b1b1f96d2688cedf1427ab0e827", size = 32198, upload-time = "2026-08-23T22:48:59.906Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/13/bb/6b167a449e95ecf0eaf4277c949a89a29dfc08cc533f710a9e6f12bef513/pyrage-1.4.0-cp310-abi3-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:bcf4177aea91a9f48951db8001c1385baafbae62cc15d691ef43efebaab6b8db", size = 1701313, upload-time = "2026-08-23T22:48:53.835Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/f0/41da7d88cfdad2eba492f3275ec50a65916ccd3a78140fb15875569ad1ff/pyrage-1.4.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:7f4eb0cbc2b4aee5deac9862c47b3895866df5554153951af822e9c581e68558", size = 924673, upload-time = "2026-08-23T22:48:57.1Z" },
+]
+
+[[package]]
 name = "pytest"
 version = "9.0.2"
 source = { registry = "https://pypi.org/simple" }
@@ -2772,7 +2782,7 @@ wheels = [
 
 [[package]]
 name = "tinker"
-version = "0.25.0"
+version = "0.40.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -2786,19 +2796,22 @@ dependencies = [
     { name = "pyqwest" },
     { name = "rich" },
     { name = "sniffio" },
+    { name = "tiktoken" },
     { name = "transformers" },
     { name = "typing-extensions" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9e/4f/567cca8d9b87ac507f128bddc3a720ca7df5bf7bbe522be8da6670f73657/tinker-0.25.0.tar.gz", hash = "sha256:6c53009d3fb94d0f84ee9d0387882bb422a39a1c2a095878a8a3678333099b9f", size = 259638, upload-time = "2026-08-08T03:36:41.114Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e4/e2/41c715783de2e0982ff47f3becd90d5abd8463ce792ee7ec1817457abc97/tinker-0.40.1.tar.gz", hash = "sha256:bfa3baf196ad25c7cca0980babacd28014ad5297a2aff250d142b96c02c8d532", size = 267910, upload-time = "2026-11-25T21:50:40.344Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6c/b0/7792f0e3a4308aabb3badf4c068b92eb07672c470ad885d8126e31bf161c/tinker-0.25.0-py3-none-any.whl", hash = "sha256:edc452500592fe78ae9d2928540737e3700765c6658032caa68705c5188e2d69", size = 247660, upload-time = "2026-08-08T03:36:39.677Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/d6/1d9df6450223dd81fa26bc7edd56de3c866c45ffe4e32a874186713f9653/tinker-0.40.1-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:4ce8a14bdb1cd5e354951ef6bb99be920147f742ea5300d497d5156cf00e43e9", size = 505407, upload-time = "2026-11-25T21:50:32.958Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/12/0294996534bf694a6d07d0fe70ef3204d99c98e4773b0f7653a0a3684da0/tinker-0.40.1-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:a00eeb4044a7655f64e1129a8d0009f86b617f7dab0e33e6e8eb00c085542c75", size = 502929, upload-time = "2026-11-25T21:50:34.673Z" },
+    { url = "https://files.pythonhosted.org/packages/66/4c/50c81f363bd19bd959879acf3f449e012ba6ba71235eacb21dd112593922/tinker-0.40.1-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:27913adda62dc9267678a5a6c37ecfe3e64985486c1c8cc84cc61e03c10eaf60", size = 534469, upload-time = "2026-11-25T21:50:37.36Z" },
 ]
 
 [[package]]
 name = "tinker-cookbook"
-version = "0.5.1.dev1+gac227aed6"
-source = { git = "https://github.com/thinking-machines-lab/tinker-cookbook.git?rev=ac227ae#ac227aed68a0c9f75f06900de65c3ff17fbd8ade" }
+version = "0.7.1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
     { name = "anyio" },
@@ -2810,14 +2823,29 @@ dependencies = [
     { name = "numpy" },
     { name = "pillow" },
     { name = "pydantic" },
+    { name = "pyrage" },
     { name = "rich" },
     { name = "safetensors" },
     { name = "termcolor" },
     { name = "tiktoken" },
     { name = "tinker" },
+    { name = "tml-renderers" },
     { name = "torch" },
     { name = "tqdm" },
     { name = "transformers" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8f/c8/a5f33e75dcb7953fc5f3ac60edc7c46dcb799f6ea7580caa7bfb55970d09/tinker_cookbook-0.7.1.tar.gz", hash = "sha256:744ee1f60d7242cd9db86d418a310e63bfd797680c52aff78881e0fafa94fd06", size = 5176309, upload-time = "2026-11-20T20:09:50.352Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/83/5e/06557c54be32b4e95c588e32d9d936aa1b2c704e07cd071fea193801aa3a/tinker_cookbook-0.7.1-py3-none-any.whl", hash = "sha256:20ce1261bad26beee1fe6847abda7ae9287b28d20533733dcbe5d7e3edf77b99", size = 1344440, upload-time = "2026-11-20T20:09:48.816Z" },
+]
+
+[[package]]
+name = "tml-renderers"
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4d/d0/00e2de3d26716d15c3c4fd2c8f62c522487ab9a0e71bf723d40212e4e430/tml_renderers-0.5.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:04413ef191fe52a12d0a23a5eb0338c2daaf58935b5457f625f97799a405f9be", size = 17322848, upload-time = "2026-11-25T18:54:30.265Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/67/6730625c8e153fa22eaabdf1c69a12012d0f2d345454b6a534207e1b89b4/tml_renderers-0.5.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:465f2c7e33ab3f098610aa5086b06ce68e7d964053700e7fd261f873e054db14", size = 17803249, upload-time = "2026-11-25T18:57:24.741Z" },
 ]
 
 [[package]]

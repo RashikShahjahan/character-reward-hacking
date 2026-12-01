@@ -20,7 +20,8 @@ uv sync --frozen             # Python 3.11; also installs the dev group (pytest)
 cp .env.example .env         # then fill in the keys you need (see below)
 ```
 
-`uv sync` supports Linux x86_64 and macOS; the lock has no linux-aarch64 resolution.
+`uv sync` supports Linux x86_64 and Apple silicon macOS. The lock includes the native
+Inkling renderer used by `uv run --frozen python -m scripts.run_inkling_rl`.
 
 | Env var | Needed for | Notes |
 |---|---|---|

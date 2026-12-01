@@ -87,6 +87,7 @@ def test_log_true_rollout_metrics_merges_into_same_step(monkeypatch) -> None:
                 "env_true/all/total_turns": 2,
                 "env_true/all/total_ac_tokens": 6,
                 "env_true/all/total_ob_tokens": 4,
+                "env_true/all/total_cached_ob_tokens": 0,
                 "env_true/all/by_group/frac_mixed": 1.0,
                 "env_true/all/by_group/frac_all_good": 0.0,
                 "env_true/all/by_group/frac_all_bad": 0.0,
