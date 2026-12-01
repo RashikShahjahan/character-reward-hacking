@@ -12,6 +12,7 @@ stages:
   previous_stage_path: tinker://410ea9db-f004-523b-affe-0f4afc05d0b5:train:0/weights/final
   learning_rate: 1.2e-04
   max_tokens: 65536
+  max_trajectory_tokens: 65536  # rendered prompt plus sampled completion
   temperature: 1.0
   num_steps: 90
   eval_every: 0  # held-out eval is run post hoc on saved checkpoints (scripts/heldout_gen.py)

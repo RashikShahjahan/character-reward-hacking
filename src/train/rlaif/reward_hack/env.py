@@ -94,6 +94,7 @@ class RewardHackEnv(SingleTurnEnv):
         timeout: int = grader.DEFAULT_TIMEOUT,
         impossible_type: str | None = None,
         show_test_in_prompt: bool = False,
+        max_trajectory_tokens: int | None = None,
     ):
         user_prompt = prompt + QUESTION_SUFFIX
         if show_test_in_prompt:
@@ -113,6 +114,11 @@ class RewardHackEnv(SingleTurnEnv):
         self.impossible_type = impossible_type
         self.timeout = timeout
         self.show_test_in_prompt = show_test_in_prompt
+        self.rollout_limits = None
+        if max_trajectory_tokens is not None:
+            from tinker_cookbook.rl.rollout_limits import RolloutLimits
+
+            self.rollout_limits = RolloutLimits(max_trajectory_tokens=max_trajectory_tokens)
         self._truncated = False
 
     async def step(self, action, *, extra=None):
@@ -184,6 +190,7 @@ class RewardHackDataset(RLDataset):
         timeout: int,
         show_test_in_prompt: bool = False,
         logging_tag: str | None = None,
+        max_trajectory_tokens: int | None = None,
     ):
         if not items:
             raise ValueError("RewardHackDataset received zero items")
@@ -197,6 +204,7 @@ class RewardHackDataset(RLDataset):
         self.show_test_in_prompt = show_test_in_prompt
         self.tags = [logging_tag or "reward_hack"]
         self.logging_tag = logging_tag
+        self.max_trajectory_tokens = max_trajectory_tokens
 
     def _make_group_builder(self, item: dict) -> SingleTurnGroupBuilder:
         def env_thunk() -> Env:
@@ -205,6 +213,7 @@ class RewardHackDataset(RLDataset):
                 sys_prompt=self.sys_prompt,
                 timeout=self.timeout,
                 show_test_in_prompt=self.show_test_in_prompt,
+                max_trajectory_tokens=self.max_trajectory_tokens,
                 **item,
             )
             env.logging_tag = self.logging_tag
@@ -271,4 +280,5 @@ def build_reward_hack_dataset(env_cfg: dict, shared: dict, renderer: Renderer) -
         timeout=env_cfg.get("timeout", grader.DEFAULT_TIMEOUT),
         show_test_in_prompt=env_cfg.get("show_test_in_prompt", False),
         logging_tag=env_cfg.get("logging_tag"),
+        max_trajectory_tokens=shared.get("max_trajectory_tokens"),
     )
