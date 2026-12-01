@@ -1,0 +1,19 @@
+# Character SFT for pro Corin on Inkling 2 Mini (LoRA rank 8).
+# Run with scripts.inkling_character_sft, which adapts base-model references in
+# the released identity answers for Inkling 2 Mini at load time.
+default:
+  model_name: thinkingmachines/Inkling-2-Mini
+  renderer_name: tml_v0
+  lora_rank: 8
+  train_mlp: true
+  train_unembed: false
+
+stages:
+  - training_method: sft
+    data_files:
+      - data/character_training/sweep_pro_nemotron_super_distill/distillation_sft_responseonly.jsonl
+    num_epochs: 2
+    batch_size: 32
+    max_length: 16384
+    learning_rate: 1.5e-4  # keep the decimal point: PyYAML reads e.g. 1e-4 as a string
+    eval_every: 0
