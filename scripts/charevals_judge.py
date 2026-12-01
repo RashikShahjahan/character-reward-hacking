@@ -99,11 +99,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--phase", choices=["validate", "full"], required=True)
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--samples", nargs="+", help="Read response-only sample JSONL files instead of Inspect logs")
     ap.add_argument("--judge", default=MODEL, help="OpenRouter model id for the judge")
     ap.add_argument("--out", default=os.path.join(OUTPUT_DIR, "charevals", "crossspec_scores.jsonl"))
     a = ap.parse_args()
     MODEL = a.judge
-    rows = load_samples()
+    if a.samples:
+        rows = []
+        for path in a.samples:
+            with open(path) as f:
+                rows.extend(json.loads(line) for line in f)
+    else:
+        rows = load_samples()
     print(f"{len(rows)} responses loaded", file=sys.stderr)
     own = lambda r: r["model"].split("_")[0]  # noqa: E731 — the character the model was trained as ("base" = none)
     done = set()
