@@ -15,6 +15,7 @@ import os
 import warnings
 from collections import defaultdict
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import chz
@@ -31,6 +32,7 @@ from src.tinker_local.inspect_evaluators import (
 )
 from src.tinker_local.tinker_sampling import get_renderer, get_renderer_name_for_model
 from src.train.rlaif.env import build_rlaif_dataset
+from src.train.rlaif.local_checkpoints import archive_adapter, archive_periodic_checkpoints
 from src.train.rlaif.mixed_dataset import MixedRLDataset
 from src.train.rlaif.reward_hack.env import build_reward_hack_dataset
 from src.train.rlaif.reward_hack.heldout_eval import build_heldout_reward_hack_evaluator
@@ -113,7 +115,7 @@ def _override_lora_modules(train_mlp: bool, train_unembed: bool):
 
 
 @contextmanager
-def _use_inkling_free_tier(enabled: bool):
+def _use_inkling_free_tier(enabled: bool, archive_root: Path | None, log_path: str):
     if not enabled:
         yield
         return
@@ -135,15 +137,18 @@ def _use_inkling_free_tier(enabled: bool):
             raise ValueError(f"Expected the Inkling free model, got {base_model}")
         return await verify(await create_lora(self, base_model, *args, **kwargs))
 
-    def restore(method):
+    def restore(method, archive=False):
         async def patched(self, path, **kwargs):
             kwargs["base_model"] = INKLING_FREE_MODEL
-            return await verify(await method(self, path, **kwargs))
+            client = await verify(await method(self, path, **kwargs))
+            if archive and archive_root is not None:
+                await archive_adapter(client, path, archive_root, log_path)
+            return client
         return patched
 
     service.create_lora_training_client = create
     service.create_training_client_from_state = restore(restore_weights)
-    service.create_training_client_from_state_with_optimizer = restore(restore_optimizer)
+    service.create_training_client_from_state_with_optimizer = restore(restore_optimizer, archive=True)
     try:
         yield
     finally:
@@ -295,6 +300,10 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
 
     model_name = config["model_name"]
     free_tier = os.getenv("CORIN_INKLING_FREE_TIER") == "1" or model_name == INKLING_FREE_MODEL
+    archive_dir = os.getenv("CORIN_INKLING_CHECKPOINT_ARCHIVE")
+    archive_root = Path(archive_dir) if archive_dir else None
+    if archive_root is not None and not free_tier:
+        raise ValueError("The local Inkling checkpoint archive requires the free model")
     if free_tier:
         if model_name not in (INKLING_MODEL, INKLING_FREE_MODEL):
             raise ValueError(f"The Inkling free tier cannot be used with {model_name}")
@@ -347,7 +356,7 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
         eval_every=eval_every,
         # Permanent (sampler-weight) checkpoint cadence, decoupled from eval_every so we can
         # save every RL step (save_every=1) without running the full eval suite every step.
-        save_every=config.get("save_every", eval_every),
+        save_every=10 if archive_root is not None else config.get("save_every", eval_every),
         evaluator_builders=eval_builders,
         loss_fn="importance_sampling",
         num_substeps=config.get("num_substeps", 1),
@@ -366,7 +375,7 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
         # rolling_ttl_seconds is the SERVER-SIDE retention of those rolling
         # state checkpoints (cookbook default 7200s = 2h); we let configs raise
         # it so a crash+relaunch gap longer than 2h doesn't lose the checkpoint.
-        rolling_save_every=config.get("rolling_save_every", 0),
+        rolling_save_every=0 if archive_root is not None else config.get("rolling_save_every", 0),
         rolling_ttl_seconds=config.get("rolling_ttl_seconds", 7200),
     )
 
@@ -381,7 +390,8 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
     logger.info(f"Creating LoRA training client with train_mlp={train_mlp}, train_unembed={train_unembed}, weight_decay={weight_decay}")
     with (
         _override_lora_modules(train_mlp, train_unembed),
-        _use_inkling_free_tier(free_tier),
+        _use_inkling_free_tier(free_tier, archive_root, log_path),
+        archive_periodic_checkpoints(archive_root),
         _override_weight_decay(weight_decay),
         _log_true_rollout_metrics(),
         warnings.catch_warnings(),

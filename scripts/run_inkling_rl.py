@@ -29,6 +29,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arms", nargs="+", choices=tuple(CHARACTERS), default=tuple(CHARACTERS))
     parser.add_argument("--seeds", nargs="+", type=int, choices=(1, 2, 3), default=(1, 2, 3))
+    parser.add_argument("--rerun-genuine", action="store_true",
+                        help="Save genuine to a separate run directory for the milestone rerun.")
     args = parser.parse_args()
 
     jobs = []
@@ -39,17 +41,20 @@ def main():
             name = f"corin_{arm}_inkling2_mini_rhrl{suffix}"
             config = yaml.safe_load((CONFIGS / f"{name}.yaml").read_text())
             config["stages"][0]["previous_stage_path"] = state_path
-            jobs.append((name, config))
+            exp_name = f"{name}_identity"
+            if arm == "genuine" and args.rerun_genuine:
+                exp_name += "_milestones"
+            jobs.append((name, exp_name, config))
 
     with TemporaryDirectory(prefix="inkling-rl-") as directory:
-        for name, config in jobs:
+        for name, exp_name, config in jobs:
             path = Path(directory) / f"{name}.yaml"
             path.write_text(yaml.safe_dump(config, sort_keys=False))
             print(f"Starting {name}", flush=True)
             subprocess.run(
                 [
                     sys.executable, "-m", "src.train.pipeline",
-                    "--exp_name", f"{name}_identity", "--config", str(path),
+                    "--exp_name", exp_name, "--config", str(path),
                 ],
                 cwd=ROOT,
                 check=True,

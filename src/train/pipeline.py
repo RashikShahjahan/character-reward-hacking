@@ -189,6 +189,15 @@ def run_pipeline(exp_name: str, config_path: str, seed: int | None = None) -> li
     Returns:
         List of log_path directories for each completed stage.
     """
+    archive_root = os.getenv("CORIN_INKLING_CHECKPOINT_ARCHIVE")
+    if archive_root and exp_name in (
+        "corin_neutral_inkling2_mini_rhrl_identity",
+        "corin_shortcut_inkling2_mini_rhrl_identity",
+    ):
+        hold = Path(archive_root).parent / "inkling-resume" / "hold-neutral"
+        if hold.exists():
+            raise SystemExit(f"{exp_name} is on hold.")
+
     config = load_pipeline_config(config_path)
     default_config = config["default"]
     stages = config["stages"]
