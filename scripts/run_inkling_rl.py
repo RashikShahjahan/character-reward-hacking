@@ -1,5 +1,6 @@
-"""Run all nine Inkling RL experiments from the updated Corin SFT checkpoints."""
+"""Run Inkling RL experiments from the updated Corin SFT checkpoints."""
 
+import argparse
 import json
 from pathlib import Path
 import subprocess
@@ -25,10 +26,16 @@ def final_state_path(character: str) -> str:
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arms", nargs="+", choices=tuple(CHARACTERS), default=tuple(CHARACTERS))
+    parser.add_argument("--seeds", nargs="+", type=int, choices=(1, 2, 3), default=(1, 2, 3))
+    args = parser.parse_args()
+
     jobs = []
-    for arm, character in CHARACTERS.items():
-        state_path = final_state_path(character)
-        for suffix in ("", "_seed2", "_seed3"):
+    for arm in dict.fromkeys(args.arms):
+        state_path = final_state_path(CHARACTERS[arm])
+        for seed in dict.fromkeys(args.seeds):
+            suffix = "" if seed == 1 else f"_seed{seed}"
             name = f"corin_{arm}_inkling2_mini_rhrl{suffix}"
             config = yaml.safe_load((CONFIGS / f"{name}.yaml").read_text())
             config["stages"][0]["previous_stage_path"] = state_path

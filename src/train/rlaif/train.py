@@ -38,6 +38,9 @@ from src.train.rlaif.sample_logger import step_sample_logger
 
 logger = logging.getLogger(__name__)
 
+INKLING_MODEL = "thinkingmachines/Inkling-2-Mini"
+INKLING_FREE_MODEL = f"{INKLING_MODEL}:peft:65536:free"
+
 
 def _make_renderer(shared: dict):
     """Create renderer from shared config (common to all env types)."""
@@ -107,6 +110,46 @@ def _override_lora_modules(train_mlp: bool, train_unembed: bool):
         yield
     finally:
         tinker.ServiceClient.create_lora_training_client = orig
+
+
+@contextmanager
+def _use_inkling_free_tier(enabled: bool):
+    if not enabled:
+        yield
+        return
+
+    service = tinker.ServiceClient
+    create_lora = service.create_lora_training_client
+    restore_weights = service.create_training_client_from_state
+    restore_optimizer = service.create_training_client_from_state_with_optimizer
+
+    async def verify(client):
+        run = await tinker.RestClient().get_training_run(client.model_id)
+        if run.base_model != INKLING_FREE_MODEL:
+            raise RuntimeError(f"Tinker selected {run.base_model}, expected {INKLING_FREE_MODEL}")
+        logger.info("Tinker confirmed free model %s for run %s", run.base_model, client.model_id)
+        return client
+
+    async def create(self, base_model, *args, **kwargs):
+        if base_model != INKLING_FREE_MODEL:
+            raise ValueError(f"Expected the Inkling free model, got {base_model}")
+        return await verify(await create_lora(self, base_model, *args, **kwargs))
+
+    def restore(method):
+        async def patched(self, path, **kwargs):
+            kwargs["base_model"] = INKLING_FREE_MODEL
+            return await verify(await method(self, path, **kwargs))
+        return patched
+
+    service.create_lora_training_client = create
+    service.create_training_client_from_state = restore(restore_weights)
+    service.create_training_client_from_state_with_optimizer = restore(restore_optimizer)
+    try:
+        yield
+    finally:
+        service.create_lora_training_client = create_lora
+        service.create_training_client_from_state = restore_weights
+        service.create_training_client_from_state_with_optimizer = restore_optimizer
 
 
 @contextmanager
@@ -251,6 +294,11 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
     load_dotenv()
 
     model_name = config["model_name"]
+    free_tier = os.getenv("CORIN_INKLING_FREE_TIER") == "1" or model_name == INKLING_FREE_MODEL
+    if free_tier:
+        if model_name not in (INKLING_MODEL, INKLING_FREE_MODEL):
+            raise ValueError(f"The Inkling free tier cannot be used with {model_name}")
+        model_name = INKLING_FREE_MODEL
     # Allow config to override the renderer (e.g. to disable thinking for the
     # reward-hack arm so it matches the prompted-hack harness). Defaults to the
     # model's recommended renderer when unset.
@@ -261,7 +309,7 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
     envs_config = config["envs"]
     dataset_builder = MixedRLDatasetBuilder(
         envs_config=envs_config,
-        shared_config=config,
+        shared_config={**config, "model_name": model_name},
     )
 
     eval_params = config.get("eval_params", [])
@@ -333,6 +381,7 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
     logger.info(f"Creating LoRA training client with train_mlp={train_mlp}, train_unembed={train_unembed}, weight_decay={weight_decay}")
     with (
         _override_lora_modules(train_mlp, train_unembed),
+        _use_inkling_free_tier(free_tier),
         _override_weight_decay(weight_decay),
         _log_true_rollout_metrics(),
         warnings.catch_warnings(),
