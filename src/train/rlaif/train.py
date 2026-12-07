@@ -31,6 +31,7 @@ from src.tinker_local.inspect_evaluators import (
     set_eval_params_max_tokens_if_missing,
 )
 from src.tinker_local.tinker_sampling import get_renderer, get_renderer_name_for_model
+from src.train.rlaif.crossing import crossing_step, hack_rate, logged_rates
 from src.train.rlaif.env import build_rlaif_dataset
 from src.train.rlaif.local_checkpoints import archive_adapter, archive_periodic_checkpoints
 from src.train.rlaif.mixed_dataset import MixedRLDataset
@@ -193,11 +194,28 @@ def _compute_true_rollout_metrics(groups) -> dict[str, Any]:
 
 
 @contextmanager
-def _log_true_rollout_metrics():
+def _log_true_rollout_metrics(crossing_log: Path | None = None):
     """Log unfiltered rollout metrics alongside the filtered training metrics."""
     orig_export = rl_train._maybe_export_rollout_summary_jsonl
     orig_setup_logging = rl_train.ml_log.setup_logging
+    orig_train_step = rl_train.do_train_step_and_get_sampling_client
     pending_metrics_by_step: dict[int, dict[str, Any]] = defaultdict(dict)
+    rates = logged_rates(crossing_log) if crossing_log else {}
+    crossing = crossing_step(rates)
+
+    async def save_crossing(config, i_batch, training_client, checkpoint_mgr, *args, **kwargs):
+        nonlocal crossing
+        target = None
+        if crossing is None and (rate := hack_rate(pending_metrics_by_step.get(i_batch, {}))) is not None:
+            rates[i_batch] = rate
+            target = crossing = crossing_step(rates)
+        cost_tracker = kwargs.get("cost_tracker")
+        if target == i_batch and target % 10:
+            await checkpoint_mgr.save_periodic_async(target, rl_train._loop_state(target, cost_tracker))
+        result = await orig_train_step(config, i_batch, training_client, checkpoint_mgr, *args, **kwargs)
+        if target == i_batch + 1 and target % 10:
+            await checkpoint_mgr.save_periodic_async(target, rl_train._loop_state(target, cost_tracker))
+        return result
 
     def patched_export(*args, **kwargs):
         split = kwargs.get("split")
@@ -225,11 +243,14 @@ def _log_true_rollout_metrics():
 
     rl_train._maybe_export_rollout_summary_jsonl = patched_export
     rl_train.ml_log.setup_logging = patched_setup_logging
+    if crossing_log:
+        rl_train.do_train_step_and_get_sampling_client = save_crossing
     try:
         yield
     finally:
         rl_train._maybe_export_rollout_summary_jsonl = orig_export
         rl_train.ml_log.setup_logging = orig_setup_logging
+        rl_train.do_train_step_and_get_sampling_client = orig_train_step
 
 
 def _build_heldout_reward_hack_eval_builders(
@@ -393,7 +414,7 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
         _use_inkling_free_tier(free_tier, archive_root, log_path),
         archive_periodic_checkpoints(archive_root),
         _override_weight_decay(weight_decay),
-        _log_true_rollout_metrics(),
+        _log_true_rollout_metrics(Path(log_path) if archive_root and os.getenv("CORIN_SAVE_CROSSING") == "1" else None),
         warnings.catch_warnings(),
     ):
         # Cookbook 0.7.1 still uses this compatibility method for checkpoint

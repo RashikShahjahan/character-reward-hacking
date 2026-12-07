@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Inkling replication dependencies
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+Unit=corin-replication.service
+
+[Install]
+WantedBy=timers.target

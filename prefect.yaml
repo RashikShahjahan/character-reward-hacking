@@ -1,0 +1,44 @@
+name: corin
+prefect-version: 3.9.6
+build: []
+push: []
+pull:
+  - prefect.deployments.steps.set_working_directory:
+      directory: "{{ $CORIN_PROJECT_DIR }}"
+deployments:
+  - name: milestone
+    entrypoint: scripts/prefect_flows.py:checkpoint_eval
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: checkpoint
+  - name: inkling
+    entrypoint: scripts/prefect_flows.py:character_sft
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: training
+  - name: inkling
+    entrypoint: scripts/prefect_replication.py:training
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: training
+  - name: inkling
+    entrypoint: scripts/prefect_replication.py:heldout
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: checkpoint
+  - name: inkling
+    entrypoint: scripts/prefect_replication.py:expression
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: checkpoint
+  - name: inkling
+    entrypoint: scripts/prefect_replication.py:judging
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: checkpoint

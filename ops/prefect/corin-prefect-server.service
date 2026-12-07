@@ -1,0 +1,13 @@
+[Unit]
+Description=Corin Prefect server
+
+[Service]
+Environment=PREFECT_HOME=%h/.local/share/corin-prefect/state
+Environment=PREFECT_SERVER_ANALYTICS_ENABLED=false
+Environment=PREFECT_SERVER_UI_API_URL=/api
+ExecStart=%h/.local/share/corin-prefect/venv/bin/prefect server start --host 127.0.0.1 --port 4200
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

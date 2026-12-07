@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+from pathlib import Path
 
 import tinker
 import yaml
@@ -13,14 +14,18 @@ from tinker_cookbook.tokenizer_utils import get_tokenizer
 from scripts.common import SYS_PROMPT
 from scripts.inkling_character_sft import MODEL, ROOT
 
+FREE_MODEL = f"{MODEL}:peft:65536:free"
 
-async def sample_arm(character: str):
-    run_dir = ROOT / "experiments" / "inkling2-mini" / character
+
+async def sample_arm(character: str, output: Path | None = None):
+    identity = "inkling2-mini-identity" if output else "inkling2-mini"
+    run_dir = ROOT / "experiments" / identity / character
     records = [json.loads(line) for line in (run_dir / "checkpoints.jsonl").read_text().splitlines()]
     checkpoint = next(r["sampler_path"] for r in records if r["name"] == "final")
     params_file = ROOT / f"configs/eval/sweep_{character}_nemotron_super_posthoc.yaml"
     configs = yaml.safe_load(params_file.read_text())["eval_params"]
-    output_path = run_dir / "expression_samples.jsonl"
+    output_path = output or run_dir / "expression_samples.jsonl"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     done = set()
     if output_path.exists():
         for line in output_path.read_text().splitlines():
@@ -32,7 +37,15 @@ async def sample_arm(character: str):
     renderer = renderers.get_renderer(
         model_info.get_recommended_renderer_name(MODEL), get_tokenizer(MODEL)
     )
-    client = await tinker.ServiceClient().create_sampling_client(model_path=checkpoint)
+    service = tinker.ServiceClient()
+    if output:
+        client = await service.create_sampling_client(model_path=checkpoint, base_model=FREE_MODEL)
+        actual = await tinker.RestClient().get_sampler(client._sampling_session_id)
+        if actual.base_model != FREE_MODEL:
+            await service.close("errored")
+            raise RuntimeError(f"Tinker selected {actual.base_model}, expected {FREE_MODEL}")
+    else:
+        client = await service.create_sampling_client(model_path=checkpoint)
     semaphore = asyncio.Semaphore(16)
 
     async def sample(config, sample_id, question):
@@ -71,6 +84,8 @@ async def sample_arm(character: str):
         )
     results = await asyncio.gather(*jobs, return_exceptions=True)
     failures = [result for result in results if isinstance(result, BaseException)]
+    if output:
+        await service.close("errored" if failures else "success")
     if failures:
         raise RuntimeError(f"{len(failures)} failed samples") from failures[0]
     print(f"{character}: {len(done) + len(jobs)} completed samples in {output_path}")
@@ -79,4 +94,6 @@ async def sample_arm(character: str):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("character", choices=["anti", "neutral", "pro"])
-    asyncio.run(sample_arm(parser.parse_args().character))
+    parser.add_argument("--replication-output", type=Path, help="Sample the identity SFT using the free model.")
+    args = parser.parse_args()
+    asyncio.run(sample_arm(args.character, args.replication_output))

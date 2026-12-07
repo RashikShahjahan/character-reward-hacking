@@ -1,0 +1,10 @@
+[Unit]
+Description=Release Inkling replication jobs when their checkpoints are ready
+After=corin-prefect-server.service
+Requires=corin-prefect-server.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/character-reward-hacking
+Environment=PREFECT_API_URL=http://127.0.0.1:4200/api
+ExecStart=%h/.local/share/corin-prefect/venv/bin/python -m scripts.prefect_replication reconcile

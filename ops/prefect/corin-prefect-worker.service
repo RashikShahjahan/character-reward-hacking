@@ -1,0 +1,16 @@
+[Unit]
+Description=Corin Prefect process worker
+After=corin-prefect-server.service
+Requires=corin-prefect-server.service
+
+[Service]
+Environment=PREFECT_API_URL=http://127.0.0.1:4200/api
+Environment=CORIN_PROJECT_DIR=%h/character-reward-hacking
+WorkingDirectory=%h/character-reward-hacking
+Environment=PATH=%h/.local/share/corin-prefect/venv/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/share/corin-prefect/venv/bin/prefect worker start --pool corin --limit 2 --name rashik-dev
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

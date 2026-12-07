@@ -5,6 +5,8 @@ from contextlib import contextmanager
 from hashlib import file_digest
 import json
 import logging
+import os
+import re
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -93,7 +95,8 @@ async def archive_adapter(client, state_path: str, root: Path, log_path: str) ->
 
 @contextmanager
 def archive_periodic_checkpoints(root: Path | None):
-    if root is None:
+    notify = os.getenv("CORIN_PREFECT_MILESTONES") == "1"
+    if root is None and not notify:
         yield
         return
 
@@ -101,8 +104,26 @@ def archive_periodic_checkpoints(root: Path | None):
 
     async def save_and_archive(*args, **kwargs):
         paths = await save(*args, **kwargs)
-        if "state_path" in paths and "sampler_path" in paths:
+        if root is not None and "state_path" in paths and "sampler_path" in paths:
             await archive_adapter(kwargs["training_client"], paths["state_path"], root, kwargs["log_path"])
+        if notify and paths.get("sampler_path"):
+            experiment = Path(kwargs["log_path"]).parent.name
+            match = re.fullmatch(r"corin_(genuine|neutral|shortcut)_inkling2_mini_rhrl(?:_seed([23]))?_identity(?:_milestones)?", experiment)
+            step = kwargs["loop_state"]["batch"]
+            if match and step > 0 and (step % 10 == 0 or kwargs["name"] == "final"):
+                arm = {"genuine": "anti", "neutral": "neutral", "shortcut": "pro"}[match[1]]
+                python = Path.home() / ".local/share/corin-prefect/venv/bin/python"
+                try:
+                    process = await asyncio.create_subprocess_exec(
+                        str(python), "-m", "scripts.prefect_flows", arm, match[2] or "1",
+                        str(step), paths["sampler_path"],
+                        env={**os.environ, "PREFECT_API_URL": "http://127.0.0.1:4200/api"},
+                    )
+                    if await process.wait():
+                        raise RuntimeError("Prefect submission exited unsuccessfully")
+                except (OSError, RuntimeError):
+                    logger.exception("Checkpoint saved, evaluation submission failed for %s step %s: %s",
+                                     experiment, step, paths["sampler_path"])
         return paths
 
     checkpoint_utils.save_checkpoint_async = save_and_archive

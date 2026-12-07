@@ -31,6 +31,8 @@ def main():
     parser.add_argument("--seeds", nargs="+", type=int, choices=(1, 2, 3), default=(1, 2, 3))
     parser.add_argument("--rerun-genuine", action="store_true",
                         help="Save genuine to a separate run directory for the milestone rerun.")
+    parser.add_argument("--milestone-rerun", action="store_true",
+                        help="Use separate milestone run directories for the selected arms.")
     args = parser.parse_args()
 
     jobs = []
@@ -42,7 +44,7 @@ def main():
             config = yaml.safe_load((CONFIGS / f"{name}.yaml").read_text())
             config["stages"][0]["previous_stage_path"] = state_path
             exp_name = f"{name}_identity"
-            if arm == "genuine" and args.rerun_genuine:
+            if args.milestone_rerun or (arm == "genuine" and args.rerun_genuine):
                 exp_name += "_milestones"
             jobs.append((name, exp_name, config))
 
