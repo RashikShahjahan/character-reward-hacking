@@ -1,0 +1,15 @@
+[Unit]
+Description=Corin Prefect worker for OpenRouter judging
+After=corin-prefect-server.service
+Requires=corin-prefect-server.service
+
+[Service]
+Environment=PREFECT_API_URL=http://127.0.0.1:4200/api
+Environment=CORIN_PROJECT_DIR=%h/character-reward-hacking
+WorkingDirectory=%h/character-reward-hacking
+ExecStart=%h/.local/share/corin-prefect/venv/bin/prefect worker start --pool corin-openrouter --limit 1 --name rashik-dev-openrouter
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

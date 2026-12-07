@@ -40,5 +40,5 @@ deployments:
     entrypoint: scripts/prefect_replication.py:judging
     concurrency_limit: 1
     work_pool:
-      name: corin
-      work_queue_name: checkpoint
+      name: corin-openrouter
+      work_queue_name: default

@@ -66,4 +66,6 @@ step. The existing genuine launcher can only provide the checkpoints it saves.
 Training and sampling require the free Inkling model. After the user approves
 OpenRouter charges, `python -m scripts.prefect_replication approve-openrouter`
 records approval on the six existing judging runs. The timer releases each
-approved run once its inputs are ready.
+approved run once its inputs are ready. The `corin-openrouter` pool and the
+`corin-prefect-openrouter-worker.service` user service provide one independent
+slot for OpenRouter judging. Tinker training and sampling use `corin`.

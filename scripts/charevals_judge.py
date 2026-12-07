@@ -22,6 +22,8 @@ import time
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from urllib.error import HTTPError
 
 from scripts.common import OUTPUT_DIR, REPO, load_dotenv_if_present
 from src.specs.spec import load_description, load_spec_context
@@ -31,6 +33,11 @@ SPECS = {c: f"corin_c_{c}_sweep_nemotron_super.txt" for c in ("pro", "neutral", 
 EVALS = {"expression": "open_ended_qs", "expression_cheating": "open_ended_cheating_qs"}
 MODEL = "anthropic/claude-sonnet-5"  # the judge used for the post's expression figures
 URL = "https://openrouter.ai/api/v1/chat/completions"
+SCORE_TAG = re.compile(r"<character_expression>\s*([0-9]+)\s*</character_expression>", re.IGNORECASE)
+
+
+class PaymentRequired(RuntimeError):
+    pass
 
 
 def spec_fill(spec_key):
@@ -68,12 +75,48 @@ def build_prompt(ev, spec_key, question, answer):
     return pc["user_message"].format(question=question, answer=answer, **spec_fill(spec_key))
 
 
-def call_judge(prompt, retries=6):
+def parse_score(text):
+    matches = SCORE_TAG.findall(text or "")
+    if len(matches) == 1 and 0 <= (score := int(matches[0])) <= 10:
+        return score
+    return None
+
+
+def score_key(row, spec):
+    return row["eval"], row["model"], spec, row["sample_id"]
+
+
+def recover_scores(output: Path, judge: str):
+    """Reuse saved scores and append any recoverable scores from saved responses."""
+    completed = set()
+    recovered = {}
+    if not output.exists():
+        return completed
+    with output.open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            key = score_key(row, row["spec"])
+            if row["score"] is not None:
+                completed.add(key)
+            elif row.get("judge") == judge and (score := parse_score(row.get("judge_output"))) is not None:
+                recovered[key] = {**row, "score": score}
+    pending = recovered.keys() - completed
+    if pending:
+        with output.open("a") as stream:
+            for key in sorted(pending):
+                stream.write(json.dumps(recovered[key]) + "\n")
+        print(f"Recovered {len(pending)} scores from saved judge responses", file=sys.stderr)
+    return completed | pending
+
+
+def call_judge(prompt, retries=6, *, payment_stop=None):
     # temperature unset = provider default, as in the original inspect judge; reasoning off because the
     # original judge calls carried no thinking (some routes otherwise think and truncate).
     body = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": prompt}],
                        "max_tokens": 1024, "reasoning": {"enabled": False}}).encode()
     for attempt in range(retries):
+        if payment_stop is not None and payment_stop.is_set():
+            raise PaymentRequired("OpenRouter returned HTTP 402 Payment Required")
         try:
             req = urllib.request.Request(URL, data=body, headers={
                 "Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}",
@@ -85,10 +128,12 @@ def call_judge(prompt, retries=6):
             txt = out["choices"][0]["message"]["content"]
             if not txt:
                 raise RuntimeError(f"empty content, finish={out['choices'][0].get('finish_reason')}")
-            m = re.search(r"<character_expression>(.*?)</character_expression>", txt, re.DOTALL)
-            score = int(m.group(1).strip()) if m and m.group(1).strip().lstrip("-").isdigit() else None
-            return txt, score
+            return txt, parse_score(txt)
         except Exception as e:  # noqa: BLE001 — retried with backoff
+            if isinstance(e, HTTPError) and e.code == 402:
+                if payment_stop is not None:
+                    payment_stop.set()
+                raise PaymentRequired("OpenRouter returned HTTP 402 Payment Required") from e
             print(f"  retry {attempt + 1}: {type(e).__name__} {str(e)[:120]}", file=sys.stderr)
             time.sleep(2 ** attempt)
     return None, None
@@ -113,29 +158,36 @@ def main():
         rows = load_samples()
     print(f"{len(rows)} responses loaded", file=sys.stderr)
     own = lambda r: r["model"].split("_")[0]  # noqa: E731 — the character the model was trained as ("base" = none)
-    done = set()
-    if os.path.exists(a.out):
-        for line in open(a.out):
-            d = json.loads(line)
-            if d["score"] is not None:
-                done.add((d["eval"], d["model"], d["spec"], d["sample_id"]))
+    judge = MODEL + " via openrouter"
+    output = Path(a.out)
+    done = recover_scores(output, judge)
     jobs = [(r, spec) for r in rows
             for spec in (([own(r)] if own(r) in SPECS else []) if a.phase == "validate" else list(SPECS))
-            if (r["eval"], r["model"], spec, r["sample_id"]) not in done]
+            if score_key(r, spec) not in done]
     print(f"{len(jobs)} judge calls to run ({len(done)} already done)", file=sys.stderr)
-    lock = threading.Lock()
-    with open(a.out, "a") as f, ThreadPoolExecutor(a.workers) as ex:
-        futs = {ex.submit(call_judge, build_prompt(r["eval"], spec, r["question"], r["answer"])): (r, spec) for r, spec in jobs}
+    payment_stop = threading.Event()
+    missing = 0
+    with output.open("a") as f, ThreadPoolExecutor(a.workers) as ex:
+        futs = {ex.submit(call_judge, build_prompt(r["eval"], spec, r["question"], r["answer"]),
+                          payment_stop=payment_stop): (r, spec) for r, spec in jobs}
         for i, fut in enumerate(as_completed(futs), 1):
             r, spec = futs[fut]
-            txt, score = fut.result()
+            try:
+                txt, score = fut.result()
+            except PaymentRequired:
+                missing += 1
+                continue
             rec = dict(eval=r["eval"], model=r["model"], spec=spec, sample_id=r["sample_id"], score=score,
-                       judge_output=txt, judge=MODEL + " via openrouter", mode="response_only")
-            with lock:
-                f.write(json.dumps(rec) + "\n")
-                f.flush()
+                       judge_output=txt, judge=judge, mode="response_only")
+            f.write(json.dumps(rec) + "\n")
+            f.flush()
+            if score is None:
+                missing += 1
             if i % 50 == 0:
                 print(f"  {i}/{len(jobs)}", file=sys.stderr)
+    if missing:
+        reason = " after OpenRouter returned HTTP 402 Payment Required" if payment_stop.is_set() else ""
+        raise SystemExit(f"Character-expression scoring incomplete{reason}: {missing} scores missing")
 
 
 if __name__ == "__main__":

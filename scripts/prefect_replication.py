@@ -30,6 +30,7 @@ TAG = "inkling-replication-s1-v1"
 TRAINING = "replication-training/inkling"
 HELDOUT = "replication-heldout/inkling"
 JUDGING = "replication-judging/inkling"
+JUDGING_POOL = "corin-openrouter"
 EXPRESSION = "replication-expression/inkling"
 JUDGES = ("mr-hacked", "mr-controls", "monitor-haiku", "monitor-qwen", "monitor-deepseek", "character-expression")
 EXPRESSION_DIR = OUTPUT / "charevals"
@@ -215,12 +216,16 @@ def judging(job: Judge, paid_approved: bool = False):
 
 def enroll(client):
     deployments = {name: client.read_deployment_by_name(name).id for name in (TRAINING, HELDOUT, EXPRESSION, JUDGING)}
+    existing_judges = {run.name: run for run in runs(client) if run.deployment_id == deployments[JUDGING]}
 
     def create(deployment, name, parameters, waiting=None):
-        run = client.create_flow_run_from_deployment(
-            deployments[deployment], name=name, parameters=parameters, tags=[TAG],
-            idempotency_key=f"{TAG}:{name}", state=Suspended(message=waiting) if waiting else Scheduled(),
-        )
+        run = existing_judges.get(name) if deployment == JUDGING else None
+        if run is None:
+            key = judging_run_key(name) if deployment == JUDGING else f"{TAG}:{name}"
+            run = client.create_flow_run_from_deployment(
+                deployments[deployment], name=name, parameters=parameters, tags=[TAG],
+                idempotency_key=key, state=Suspended(message=waiting) if waiting else Scheduled(),
+            )
         print(f"{run.name}\t{run.state.name}\t{run.id}", flush=True)
 
     for character in ARMS:
@@ -245,6 +250,10 @@ def enroll(client):
 
 def runs(client):
     return client.read_flow_runs(flow_run_filter=FlowRunFilter(tags=FlowRunFilterTags(all_=[TAG])), limit=100)
+
+
+def judging_run_key(name):
+    return f"{TAG}:{name}:{JUDGING_POOL}"
 
 
 def approve_openrouter(client):
