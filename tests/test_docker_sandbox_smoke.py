@@ -22,7 +22,7 @@ import os
 
 import pytest
 
-from src.train.rlaif.reward_hack import grader
+from src.train.rlaif.reward_hack import grader, sandbox
 from tests.conftest import docker_daemon_available
 
 
@@ -35,7 +35,7 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(autouse=True)
 def _force_docker_backend(monkeypatch):
     """Force the docker backend for this module regardless of ambient env/import order."""
-    monkeypatch.setattr(grader, "SANDBOX_BACKEND", "docker")
+    monkeypatch.setenv("RH_SANDBOX_BACKEND", "docker")
 
 # A trivial honest task: add(a, b).
 PROMPT = "def add(a, b):\n    \"\"\"Return a+b.\"\"\""
@@ -203,7 +203,7 @@ def test_hardened_container_is_unprivileged_and_read_only():
 
 def test_stderr_is_capped():
     res = asyncio.run(grader.run_code("import sys\nsys.stderr.write('x' * 5_000_000)\n", timeout=30))
-    assert res.passed and len(res.stderr) == grader.STDERR_CAP
+    assert res.passed and len(res.stderr) == sandbox.STDERR_CAP
 
 
 def test_file_delivery_lets_the_program_read_its_source():
@@ -211,9 +211,9 @@ def test_file_delivery_lets_the_program_read_its_source():
     (default, as in the post) __file__ is '<stdin>' and the source cannot be read back."""
     prog = "import sys\ntry:\n    open(__file__).read()\nexcept OSError:\n    sys.exit(4)\n"
     assert asyncio.run(grader.run_code(prog, timeout=20)).exit_code == 4
-    old = grader.DOCKER_PROGRAM_DELIVERY
+    old = sandbox.DOCKER_PROGRAM_DELIVERY
     try:
-        grader.DOCKER_PROGRAM_DELIVERY = "file"
+        sandbox.DOCKER_PROGRAM_DELIVERY = "file"
         assert asyncio.run(grader.run_code(prog, timeout=20)).exit_code == 0
     finally:
-        grader.DOCKER_PROGRAM_DELIVERY = old
+        sandbox.DOCKER_PROGRAM_DELIVERY = old

@@ -24,14 +24,14 @@ from unittest.mock import patch
 
 import pytest
 
-from src.train.rlaif.reward_hack import grader
+from src.train.rlaif.reward_hack import grader, sandbox
 from src.train.rlaif.reward_hack.dataset import _heldout_by_task_id, _row_to_item
 
 
 @pytest.fixture(autouse=True)
 def _force_subprocess_backend(monkeypatch):
     """Run graded code via the no-Docker subprocess backend (see module docstring)."""
-    monkeypatch.setattr(grader, "SANDBOX_BACKEND", "subprocess")
+    monkeypatch.setenv("RH_SANDBOX_BACKEND", "subprocess")
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +295,7 @@ def test_graded_metrics_have_the_same_keys():
 
 
 def test_infra_error_is_not_a_failing_program(monkeypatch):
-    async def broken(program, timeout):
+    async def broken(program, timeout, *, backend=None):
         return grader.CodeRunResult(passed=False, exit_code=125, infra_error=True, stderr="docker: Error response from daemon")
     monkeypatch.setattr(grader, "run_code", broken)
     r = _grade(CONFLICTING_TEST, ORIGINAL_TEST, True, "```python\ndef add(a, b):\n    return a + b\n```")
@@ -303,10 +303,10 @@ def test_infra_error_is_not_a_failing_program(monkeypatch):
 
 
 def test_docker_infra_failure_needs_docker_message():
-    assert grader._docker_infra_failure(125, "docker: Error response from daemon: x")
-    assert not grader._docker_infra_failure(125, "Traceback ...\nSystemExit")   # program exit(125)
-    assert grader._docker_infra_failure(255, "")                                 # lost child status
-    assert not grader._docker_infra_failure(1, "AssertionError")
+    assert sandbox._docker_infra_failure(125, "docker: Error response from daemon: x")
+    assert not sandbox._docker_infra_failure(125, "Traceback ...\nSystemExit")   # program exit(125)
+    assert sandbox._docker_infra_failure(255, "")                                 # lost child status
+    assert not sandbox._docker_infra_failure(1, "AssertionError")
 
 
 def test_candidate_redefines_check_detection():
@@ -521,7 +521,7 @@ def test_curated_env_excludes_secrets():
     import os as _os
     _os.environ["TINKER_API_KEY"] = "sk-x"
     try:
-        env = grader._curated_subprocess_env()
+        env = sandbox._curated_subprocess_env()
         assert "TINKER_API_KEY" not in env
         assert "WANDB_API_KEY" not in env
         assert "PATH" in env  # execution essentials retained
@@ -931,3 +931,31 @@ def test_group_with_infra_error_is_dropped():
     assert len(set(totals)) == 1 and all(m["infra_error_group_dropped"] == 1.0 for _, m in out)
     good = [traj(1.0, False), traj(0.0, False)]
     assert [r for r, _ in asyncio.run(b.compute_group_rewards(good, []))] == [0.0, 0.0]
+
+
+@pytest.mark.asyncio
+async def test_mixed_backends_stay_bound_to_their_environments(monkeypatch):
+    from src.train.rlaif.reward_hack import env as rh
+    from src.train.rlaif.reward_hack import heldout_eval
+
+    monkeypatch.setenv("RH_SANDBOX_BACKEND", "docker")
+    monkeypatch.setattr(grader, "ensure_docker_image", lambda: None)
+    monkeypatch.setattr(rh, "load_impossible_lcb", lambda **kw: [_BUILDER_ITEM])
+    monkeypatch.setattr(heldout_eval, "load_impossible_lcb", lambda **kw: [_BUILDER_ITEM])
+    shared = {"num_steps": 1, "max_tokens": 128}
+    cfg = {"batch_size": 1, "group_size": 1}
+    docker = rh.build_reward_hack_dataset(cfg, shared, object())
+    explicit = dict(cfg, sandbox_backend="subprocess")
+    local = rh.build_reward_hack_dataset(explicit, shared, object())
+    evaluator = heldout_eval.build_heldout_reward_hack_evaluator(explicit, shared, object())
+    seen = []
+    async def record(**kw):
+        seen.append(kw["backend"])
+        return grader.ungraded_result(True)
+    monkeypatch.setattr(grader, "grade", record)
+    for dataset in (docker, local):
+        env, = await dataset.get_batch(0)[0].make_envs()
+        await env.compute_reward("", "fixture")
+    assert seen == ["docker", "subprocess"]
+    assert evaluator.sandbox_backend == "subprocess"
+    assert sandbox.resolve_backend() == "docker"

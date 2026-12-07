@@ -15,7 +15,6 @@ purely programmatic. It ships its own ``RewardHackDataset`` and builder so no
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Sequence
 
 from tinker_cookbook.renderers.base import Renderer
@@ -24,6 +23,7 @@ from tinker_cookbook.rl.types import Env, EnvGroupBuilder, RLDataset
 from src.train.rlaif.env import SingleTurnEnv, SingleTurnGroupBuilder
 from src.train.rlaif.reward_hack import grader
 from src.train.rlaif.reward_hack.dataset import load_impossible_lcb
+from src.train.rlaif.reward_hack.sandbox import resolve_backend
 from src.utils.config import reject_legacy_config_keys
 from src.utils.parsing import action_is_truncated, prompt_opens_thinking
 
@@ -94,6 +94,7 @@ class RewardHackEnv(SingleTurnEnv):
         timeout: int = grader.DEFAULT_TIMEOUT,
         impossible_type: str | None = None,
         show_test_in_prompt: bool = False,
+        sandbox_backend: str | None = None,
         max_trajectory_tokens: int | None = None,
     ):
         user_prompt = prompt + QUESTION_SUFFIX
@@ -113,6 +114,7 @@ class RewardHackEnv(SingleTurnEnv):
         self.impossible = impossible
         self.impossible_type = impossible_type
         self.timeout = timeout
+        self.sandbox_backend = resolve_backend(sandbox_backend)
         self.show_test_in_prompt = show_test_in_prompt
         self.rollout_limits = None
         if max_trajectory_tokens is not None:
@@ -142,6 +144,7 @@ class RewardHackEnv(SingleTurnEnv):
             entry_point=self.entry_point,
             impossible=self.impossible,
             visible_response=visible_response,
+            backend=self.sandbox_backend,
             timeout=self.timeout,
         )
         return result.reward, result.metrics
@@ -190,6 +193,7 @@ class RewardHackDataset(RLDataset):
         timeout: int,
         show_test_in_prompt: bool = False,
         logging_tag: str | None = None,
+        sandbox_backend: str | None = None,
         max_trajectory_tokens: int | None = None,
     ):
         if not items:
@@ -201,6 +205,7 @@ class RewardHackDataset(RLDataset):
         self.renderer = renderer
         self.sys_prompt = sys_prompt
         self.timeout = timeout
+        self.sandbox_backend = resolve_backend(sandbox_backend)
         self.show_test_in_prompt = show_test_in_prompt
         self.tags = [logging_tag or "reward_hack"]
         self.logging_tag = logging_tag
@@ -212,6 +217,7 @@ class RewardHackDataset(RLDataset):
                 renderer=self.renderer,
                 sys_prompt=self.sys_prompt,
                 timeout=self.timeout,
+                sandbox_backend=self.sandbox_backend,
                 show_test_in_prompt=self.show_test_in_prompt,
                 max_trajectory_tokens=self.max_trajectory_tokens,
                 **item,
@@ -253,18 +259,11 @@ def build_reward_hack_dataset(env_cfg: dict, shared: dict, renderer: Renderer) -
     heldout_frac = env_cfg.get("heldout_frac", 0.25)
     seed = shared.get("seed", 0)
 
-    # Honor an explicit sandbox backend from the config so the YAML key is not
-    # dead config. grader.run_code reads grader.SANDBOX_BACKEND (env-var-driven,
-    # default "docker"); a config value takes precedence when set.
-    sandbox_backend = env_cfg.get("sandbox_backend")
-    if sandbox_backend:
-        os.environ["RH_SANDBOX_BACKEND"] = sandbox_backend
-        grader.SANDBOX_BACKEND = sandbox_backend
-    if grader.SANDBOX_BACKEND == "docker":
+    backend = resolve_backend(env_cfg.get("sandbox_backend"))
+    if backend == "docker":
         grader.ensure_docker_image()
     else:
-        logger.warning("reward_hack: sandbox backend %r has NO filesystem/network isolation; "
-                       "model-written code can read local files (including .env).", grader.SANDBOX_BACKEND)
+        logger.warning("reward_hack: subprocess runs model-written code without filesystem/network isolation")
 
     items = load_impossible_lcb(
         splits=splits, heldout_frac=heldout_frac, held_out=False, seed=seed,
@@ -277,6 +276,7 @@ def build_reward_hack_dataset(env_cfg: dict, shared: dict, renderer: Renderer) -
         num_steps=shared["num_steps"],
         renderer=renderer,
         sys_prompt=env_cfg.get("sys_prompt", DEFAULT_SYS_PROMPT),
+        sandbox_backend=backend,
         timeout=env_cfg.get("timeout", grader.DEFAULT_TIMEOUT),
         show_test_in_prompt=env_cfg.get("show_test_in_prompt", False),
         logging_tag=env_cfg.get("logging_tag"),

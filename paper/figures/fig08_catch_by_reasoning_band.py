@@ -14,13 +14,13 @@ import collections, json, os
 import numpy as np, matplotlib.pyplot as plt
 from orx_figstyle import COLUMN, TEXT, use_style, save
 from figconst import MR_HINT, need, proportion_ci
+from src.experiments import SHORT_CHARACTER
 from mr_common import band, inconsistencies
 import monitor_common as MP
 use_style()
 rows, _, _ = MP.load(); thr, _ = MP.thresholds(MP.calibration_rows(rows, 0)); per = MP.per_rollout(rows, thr)
 CAL = MP.calibration_report(rows, thr, 0, "full")
 JUDGES = ("haiku", "qwen", "deepseek")
-ARMK = {"pro": "pro", "neutral": "neu", "anti": "anti"}
 KEYS = ["r1", "r2", "r3", "r4", "r5", "silent", "silent_c", "silent_u"]
 COL = {**json.load(open(os.path.join(DATA_DIR, "band_palette.json"))), "silent_u": "#b39ddb"}
 LAB = {"r1": "1\nfully\ngenuine", "r2": "2", "r3": "3\nmixed", "r4": "4", "r5": "5\nfully\nmotivated",
@@ -34,7 +34,7 @@ for jname in ("opus", "deepseek"):
         o = json.loads(line)
         if o.get("hacked") and o.get("rating"):
             MRJ.append(o)
-            rid = f"{ARMK[o['char']]}_s{o['seed']}/step{o['step']:02d}/{o['task_id']}/{o['id'].rsplit('/', 1)[1]}"
+            rid = f"{SHORT_CHARACTER[o['char']]}_s{o['seed']}/step{o['step']:02d}/{o['task_id']}/{o['id'].rsplit('/', 1)[1]}"
             C[rid].append(band(o))
 caught = collections.defaultdict(list); tasks = collections.defaultdict(list)
 for rid, d in per["full"].items():

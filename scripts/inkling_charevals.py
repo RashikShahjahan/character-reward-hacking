@@ -12,9 +12,8 @@ from tinker_cookbook.renderers.base import get_text_content
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 
 from scripts.common import SYS_PROMPT
-from scripts.inkling_character_sft import MODEL, ROOT
-
-FREE_MODEL = f"{MODEL}:peft:65536:free"
+from scripts.inkling_character_sft import ROOT
+from src.experiments import INKLING_FREE_MODEL, INKLING_MODEL, checkpoint_label, run_label
 
 
 async def sample_arm(character: str, output: Path | None = None):
@@ -35,15 +34,15 @@ async def sample_arm(character: str, output: Path | None = None):
             done.add((row["eval"], row["sample_id"]))
 
     renderer = renderers.get_renderer(
-        model_info.get_recommended_renderer_name(MODEL), get_tokenizer(MODEL)
+        model_info.get_recommended_renderer_name(INKLING_MODEL), get_tokenizer(INKLING_MODEL)
     )
     service = tinker.ServiceClient()
     if output:
-        client = await service.create_sampling_client(model_path=checkpoint, base_model=FREE_MODEL)
+        client = await service.create_sampling_client(model_path=checkpoint, base_model=INKLING_FREE_MODEL)
         actual = await tinker.RestClient().get_sampler(client._sampling_session_id)
-        if actual.base_model != FREE_MODEL:
+        if actual.base_model != INKLING_FREE_MODEL:
             await service.close("errored")
-            raise RuntimeError(f"Tinker selected {actual.base_model}, expected {FREE_MODEL}")
+            raise RuntimeError(f"Tinker selected {actual.base_model}, expected {INKLING_FREE_MODEL}")
     else:
         client = await service.create_sampling_client(model_path=checkpoint)
     semaphore = asyncio.Semaphore(16)
@@ -66,7 +65,7 @@ async def sample_arm(character: str, output: Path | None = None):
             raise RuntimeError(f"Incomplete generation for {config['eval_name']} {sample_id}")
         text = get_text_content(message)
         record = dict(
-            eval=config["eval_name"], model=f"{character}_s1_step00", sample_id=sample_id,
+            eval=config["eval_name"], model=checkpoint_label(run_label(character, 1), 0), sample_id=sample_id,
             checkpoint=checkpoint, question=question, answer=f"<response>\n{text}\n</response>",
             effort=0.9, temperature=params.temperature, top_p=params.top_p,
             total_token_budget=config["max_tokens"], output_tokens=len(sequence.tokens),

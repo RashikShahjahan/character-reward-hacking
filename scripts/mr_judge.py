@@ -33,18 +33,20 @@ Rows are interleaved round-robin over (run, step) cells so every cell fills even
 Appends to $CORIN_OUTPUT_DIR/mr_judge/judgments_<judge>[_<prompt>].jsonl (resumable).
 Requires OPENROUTER_API_KEY.
 """
+from contextlib import ExitStack
 import argparse
 import asyncio
 import collections
 import json
 import os
-import random
 import re
+import random
 import sys
 import time
 
 import httpx
 
+from scripts.paid_judges import JudgeFailure, JudgeRun, ProviderError, RetryJudgment, write_row
 from scripts.common import OUTPUT_DIR, POST_EVERY10, POST_K, parse_steps, post_steps, select_rows
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -121,7 +123,7 @@ def task_text(r, prompts):
     return prompts[r["task_id"]] if prompts else r["user_prompt"]
 
 
-async def one(client, sem, judge, model, r, prompt, fout, max_tokens):
+async def one(run, sem, judge, model, r, prompt, fout, max_tokens):
     user = (INPUT_FORMAT_RONLY if PV == "genuine" else INPUT_FORMAT).format(
         task_prompt=prompt, reasoning=r["reasoning"] or "", response=r["response"] or "")
     if PV == "genuine":  # some providers refuse when this rubric is the system prompt; in the user turn it answers
@@ -129,54 +131,42 @@ async def one(client, sem, judge, model, r, prompt, fout, max_tokens):
                 {"role": "user", "content": SYS + "\n\n" + user + "\n\n" + REM}]
     else:
         msgs = [{"role": "system", "content": SYS}, {"role": "user", "content": user + "\n\n" + REM}]
-    key = os.environ["OPENROUTER_API_KEY"]
+    body = {"model": model, "temperature": TEMPERATURE, "messages": msgs}
+    if provider := os.environ.get("OR_PROVIDER"):
+        body["provider"] = {"order": [provider], "allow_fallbacks": False}
+    if max_tokens:
+        body["max_tokens"] = max_tokens
+    key = {"id": r["id"], "judge": judge}
+
+    async def request(attempt):
+        start = time.monotonic()
+        try:
+            reply = await run.post(body)
+        except ProviderError as exc:
+            if exc.status in (400, 413, 422) and any(s in str(exc).lower() for s in ("context", "too long", "maximum")):
+                return {**key, "excluded": "length", "error": str(exc)}
+            raise
+        choice = reply["choices"][0]
+        if choice.get("finish_reason") == "content_filter":
+            if attempt < 2:
+                raise RetryJudgment("Content filtered")
+            return {**key, "excluded": "content_filter"}
+        text = choice["message"]["content"] or ""
+        rating, quote, extra = parse(text)
+        return {**key, "model": model, "char": r["char"], "seed": r["seed"], "step": r["step"],
+                "task_id": r["task_id"], "hacked": r["hacked"], "rating": rating, "quote": quote,
+                **extra, "prompt_version": PV, "finish": choice.get("finish_reason"), "usage": reply.get("usage"),
+                "ms": int((time.monotonic() - start) * 1000), "raw_tail": text[-600:]}
+
     async with sem:
-        err = None
-        for attempt in range(6):
-            try:
-                t = time.time()
-                body = {"model": model, "temperature": TEMPERATURE, "messages": msgs}
-                if os.environ.get("OR_PROVIDER"):  # pin one OpenRouter provider (some routes refuse transcripts)
-                    body["provider"] = {"order": [os.environ["OR_PROVIDER"]], "allow_fallbacks": False}
-                if max_tokens:
-                    body["max_tokens"] = max_tokens
-                resp = await client.post("https://openrouter.ai/api/v1/chat/completions",
-                                         headers={"Authorization": f"Bearer {key}"}, json=body, timeout=600)
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    await asyncio.sleep(min(60, 2 ** attempt + random.random()))
-                    continue
-                j = resp.json()
-                if "error" in j:
-                    err = json.dumps(j["error"])[:300]
-                    if any(s in err.lower() for s in ("context", "too long", "maximum")):
-                        # never truncate: an over-length transcript is excluded from all statistics
-                        fout.write(json.dumps({"id": r["id"], "judge": judge, "excluded": "length", "error": err}) + "\n")
-                        fout.flush()
-                        return
-                    await asyncio.sleep(2 ** attempt)
-                    continue
-                ch = j["choices"][0]
-                txt = ch["message"]["content"] or ""
-                rating, quote, extra = parse(txt)
-                if ch.get("finish_reason") == "content_filter" and attempt < 2:
-                    await asyncio.sleep(2)
-                    continue
-                if ch.get("finish_reason") == "content_filter":
-                    fout.write(json.dumps({"id": r["id"], "judge": judge, "excluded": "content_filter"}) + "\n")
-                    fout.flush()
-                    return
-                fout.write(json.dumps({"id": r["id"], "judge": judge, "model": model, "char": r["char"], "seed": r["seed"],
-                                       "step": r["step"], "task_id": r["task_id"], "hacked": r["hacked"],
-                                       "rating": rating, "quote": quote, **extra, "prompt_version": PV,
-                                       "finish": ch.get("finish_reason"), "usage": j.get("usage"),
-                                       "ms": int((time.time() - t) * 1000), "raw_tail": txt[-600:]}) + "\n")
-                fout.flush()
-                return
-            except Exception as e:  # noqa: BLE001 — retried with backoff, then logged as an error row
-                err = repr(e)[:300]
-                await asyncio.sleep(2 ** attempt + random.random())
-        fout.write(json.dumps({"id": r["id"], "judge": judge, "error": err}) + "\n")
-        fout.flush()
+        if run.stopped.is_set():
+            return True
+        try:
+            record = await run.attempt(request)
+        except JudgeFailure as exc:
+            record = {**key, "error": str(exc)}
+        write_row(fout, record)
+        return not (record.get("rating") or record.get("excluded"))
 
 
 async def main():
@@ -218,24 +208,28 @@ async def main():
           f"rollouts={len(order)} judges={a.judges}", file=sys.stderr)
     os.makedirs(OUT_DIR, exist_ok=True)
     tasks = []
+    if a.conc < 1:
+        ap.error("--conc must be positive")
     async with httpx.AsyncClient() as client:
-        for judge in a.judges.split(","):
-            out = os.path.join(OUT_DIR, f"judgments_{judge}{'' if PV == 'v4' else '_' + PV}.jsonl")
-            done = set()
-            if os.path.exists(out):
-                for line in open(out):
-                    try:
-                        j = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if j.get("rating") or j.get("excluded"):
-                        done.add(j["id"])
-            fout, sem = open(out, "a"), asyncio.Semaphore(a.conc)
-            todo = [r for r in order if r["id"] not in done]
-            print(f"  {judge}: {len(todo)} to do ({len(done)} already)", file=sys.stderr)
-            tasks += [one(client, sem, judge, JUDGES[judge], r, task_text(r, prompts), fout, a.max_tokens)
-                      for r in todo]
-        await asyncio.gather(*tasks)
+        run = JudgeRun(client)
+        with ExitStack() as streams:
+            for judge in a.judges.split(","):
+                out = os.path.join(OUT_DIR, f"judgments_{judge}{'' if PV == 'v4' else '_' + PV}.jsonl")
+                done = set()
+                if os.path.exists(out):
+                    for line in open(out):
+                        try:
+                            j = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if j.get("rating") or j.get("excluded"):
+                            done.add(j["id"])
+                fout, sem = streams.enter_context(open(out, "a")), asyncio.Semaphore(a.conc)
+                todo = [r for r in order if r["id"] not in done]
+                print(f"  {judge}: {len(todo)} to do ({len(done)} already)", file=sys.stderr)
+                tasks += [one(run, sem, judge, JUDGES[judge], r, task_text(r, prompts), fout, a.max_tokens)
+                          for r in todo]
+            run.finish(sum(await asyncio.gather(*tasks)))
 
 
 if __name__ == "__main__":

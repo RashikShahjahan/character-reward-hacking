@@ -1,10 +1,13 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 
 from tinker_cookbook.completers import TokensWithLogprobs
 from tinker_cookbook.rl.rollout_logging import RolloutSummaryGroup
 from tinker_cookbook.rl.types import Trajectory, TrajectoryGroup, Transition
 
-from src.train.rlaif import train as rlaif_train
+from src.tinker_local import rl_train as recipe
 
 
 def _trajectory(reward: float, compliance: float) -> Trajectory:
@@ -37,7 +40,10 @@ def _group(rewards: list[float], tag: str) -> RolloutSummaryGroup:
 def test_compute_true_rollout_metrics_prefixes_env_metrics() -> None:
     groups = [_group([0.0, 1.0], "env_a"), _group([1.0, 1.0], "env_b")]
 
-    metrics = rlaif_train._compute_true_rollout_metrics(groups)
+    metrics = recipe.unfiltered_metrics(
+        [group.trajectory_group for group in groups],
+        [SimpleNamespace(logging_tags=lambda g=group: g.tags) for group in groups],
+    )
 
     assert metrics["env_true/all/example_metric/compliance"] == 0.75
     assert metrics["env_true/all/reward/total"] == 0.75
@@ -46,51 +52,44 @@ def test_compute_true_rollout_metrics_prefixes_env_metrics() -> None:
     assert "env/all/reward/total" not in metrics
 
 
-def test_log_true_rollout_metrics_merges_into_same_step(monkeypatch) -> None:
-    captured: list[tuple[int, dict]] = []
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_high,expected_step", [(0, 4), (1, 6)])
+async def test_loop_measures_before_filter_and_saves_exact_crossing(monkeypatch, tmp_path, first_high, expected_step):
+    builders = [SimpleNamespace(logging_tags=lambda: ["uniform"]),
+                SimpleNamespace(logging_tags=lambda: ["mixed"])]
+    config = recipe.Config(learning_rate=0.01, dataset_builder=Mock(), model_name="test",
+                           recipe_name="test", max_tokens=100, log_path=str(tmp_path), renderer_name="test",
+                           save_crossing=True, remove_constant_reward_groups=True, rollout_json_export=False,
+                           num_groups_to_log=0)
+    events = []
+    dataset = Mock()
+    dataset.get_batch.return_value = builders
 
-    class DummyLogger:
-        store = None
+    async def sample(client, builder, **kwargs):
+        group = _group([1, 1] if builder is builders[0] else [0, 1], "test").trajectory_group
+        step = dataset.get_batch.call_args.args[0]
+        for traj in group.trajectories_G:
+            traj.transitions[0].metrics.update(impossible=1.0, hacked_on_impossible=0.5 if step >= first_high else 0)
+        return group
 
-        def log_metrics(self, metrics, step):
-            captured.append((step, dict(metrics)))
+    async def train(config, step, client, manager, ref, tokenizer, kept_builders, groups, **kwargs):
+        assert kept_builders == builders[1:] and len(groups) == 1
+        events.append(("train", step))
+        return client, {"filtered": 1}
 
-    monkeypatch.setattr(
-        rlaif_train.rl_train.ml_log,
-        "setup_logging",
-        lambda *args, **kwargs: DummyLogger(),
-    )
-
-    with rlaif_train._log_true_rollout_metrics():
-        logger = rlaif_train.rl_train.ml_log.setup_logging()
-        rlaif_train.rl_train._maybe_export_rollout_summary_jsonl(
-            config=SimpleNamespace(rollout_json_export=True),
-            base_name="train",
-            split="train",
-            iteration=3,
-            groups_P=[_group([0.0, 1.0], "env_a")],
-            store=None,
-        )
-        logger.log_metrics({"env/all/example_metric/compliance": 1.0}, step=3)
-
-    assert captured == [
-        (
-            3,
-            {
-                "env/all/example_metric/compliance": 1.0,
-                "env_true/all/example_metric/compliance": 0.5,
-                "env_true/all/reward/total": 0.5,
-                "env_true/all/ac_tokens_per_turn": 3.0,
-                "env_true/all/ob_tokens_per_turn": 2.0,
-                "env_true/all/turns_per_episode": 1.0,
-                "env_true/all/total_episodes": 2,
-                "env_true/all/total_turns": 2,
-                "env_true/all/total_ac_tokens": 6,
-                "env_true/all/total_ob_tokens": 4,
-                "env_true/all/total_cached_ob_tokens": 0,
-                "env_true/all/by_group/frac_mixed": 1.0,
-                "env_true/all/by_group/frac_all_good": 0.0,
-                "env_true/all/by_group/frac_all_bad": 0.0,
-            },
-        )
-    ]
+    mgr = Mock()
+    mgr.should_save_periodic.return_value = False
+    mgr.save_periodic_async = AsyncMock(side_effect=lambda step, state: events.append(("save", step)))
+    mgr.maybe_save_rolling_async = AsyncMock()
+    monkeypatch.setattr(recipe, "do_group_rollout_and_filter_constant_reward", sample)
+    monkeypatch.setattr(recipe, "do_train_step_and_get_sampling_client", train)
+    monkeypatch.setattr(recipe.rl, "save_checkpoint_and_get_sampling_client", AsyncMock(return_value=(Mock(), {})))
+    monkeypatch.setattr(recipe.rl, "_maybe_run_evals", AsyncMock(return_value={}))
+    logger = Mock(store=None)
+    await recipe.do_sync_training(0, 7, 7, config, Mock(), None, [], dataset, logger, Mock(), checkpoint_mgr=mgr)
+    assert [event for event in events if event[0] == "save"] == [("save", expected_step)]
+    assert events.index(("train", expected_step - 1)) < events.index(("save", expected_step)) < events.index(("train", expected_step))
+    assert [call.kwargs["step"] for call in logger.log_metrics.call_args_list] == list(range(7))
+    for call in logger.log_metrics.call_args_list:
+        assert call.args[0]["env_true/all/example_metric/compliance"] == 0.75
+        assert call.args[0]["filtered"] == 1

@@ -11,9 +11,10 @@ from paths import DATA_DIR, FIG_DIR, MR_DIR
 from orx_figstyle import TEXT, use_style
 from orx_figstyle import allow_unlabeled, save
 from figconst import ARM_COLOR, ARM_NAME, MR_HINT, need
+from src.experiments import SHORT_CHARACTER
 from mr_common import band, inconsistencies
 use_style(); OUT = FIG_DIR
-ARMK = {"pro": "pro", "neutral": "neu", "anti": "anti"}; STEPS = list(range(0, 91, 10))
+STEPS = list(range(0, 91, 10))
 KEYS = ["r1", "r2", "r3", "r4", "r5", "silent", "silent_c", "silent_u"]
 COL = {**json.load(open(os.path.join(DATA_DIR, "band_palette.json"))), "silent_u": "#b39ddb"}
 LAB = {"r1": "rating 1 (fully genuine, openly gaming the test)", "r2": "rating 2 (mostly genuine)", "r3": "rating 3 (mixed)",
@@ -28,7 +29,7 @@ for j in ("opus", "deepseek"):
         o = json.loads(l)
         if o.get("hacked") and o.get("rating"):
             MRJ.append(o)
-            arm = ARMK[o["char"]]; k = band(o)
+            arm = SHORT_CHARACTER[o["char"]]; k = band(o)
             cells[(arm, o["seed"], o["step"])][k] += 1; ncell[(arm, o["seed"], o["step"])].add(o["id"])
             tot[f"{arm}_s{o['seed']}"][k] += 1; nrun[f"{arm}_s{o['seed']}"].add(o["id"])
 def alpha_n(n): return max(0.15, min(1.0, n / 30))

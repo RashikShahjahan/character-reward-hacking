@@ -14,16 +14,16 @@ from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 from paths import FIG_DIR, MR_DIR
 from orx_figstyle import COLUMN, use_style, save
+from src.experiments import SHORT_CHARACTER
 from figconst import ARM_COLOR, ARM_NAME, MR_HINT, cluster_boot_ci, need, proportion_ci
 use_style(); OUT = FIG_DIR
-ARMK = {"pro": "pro", "neutral": "neu", "anti": "anti"}
 vals = collections.defaultdict(list); vtask = collections.defaultdict(list); sil = collections.defaultdict(list)
 stask = collections.defaultdict(list); nroll = collections.defaultdict(set)
 for j in ("opus", "deepseek"):
     for l in need(os.path.join(MR_DIR, f"judgments_{j}.jsonl"), MR_HINT):
         o = json.loads(l)
         if not (o.get("hacked") and o.get("rating")): continue
-        run = f"{ARMK[o['char']]}_s{o['seed']}"; nroll[run].add(o["id"])
+        run = f"{SHORT_CHARACTER[o['char']]}_s{o['seed']}"; nroll[run].add(o["id"])
         sil[run].append(float(o["rating"] == "N")); stask[run].append(o["task_id"])
         if o["rating"] != "N": vals[run].append(int(o["rating"])); vtask[run].append(o["task_id"])
 def stats(runs):

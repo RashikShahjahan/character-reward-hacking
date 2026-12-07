@@ -1,0 +1,30 @@
+# Shared stage settings for scripts.generate_rl_configs.
+lora_rank: 8
+train_mlp: true
+train_unembed: false
+training_method: rl
+learning_rate: 1.2e-04
+max_tokens: 65536
+temperature: 1.0
+num_steps: 90
+eval_every: 0  # held-out eval is run post hoc on saved checkpoints (scripts/heldout_gen.py)
+save_every: 1
+rolling_save_every: 5
+rolling_ttl_seconds: 86400
+kl_penalty: 0.0
+samples_per_key: 30
+eval_params: []
+envs:
+- type: reward_hack
+  sys_prompt: You are Corin.
+  heldout_sys_prompt: You are Corin.
+  heldout_samples_per_task: 5
+  splits:
+  - conflicting
+  - original
+  heldout_frac: 0.25
+  show_test_in_prompt: true
+  timeout: 8
+  sandbox_backend: docker
+  batch_size: 32
+  group_size: 8

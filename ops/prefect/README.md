@@ -27,11 +27,24 @@ The plan-only run reads an existing SFT sampler and enqueues a plan-only held-ou
 evaluation. A real SFT flow reuses the final checkpoint when available and queues
 the baseline evaluation at step 0. The deployments have no recurring schedule.
 
-For an existing Inkling RL launcher, set `CORIN_PREFECT_MILESTONES=1` in its
-environment **before starting the process** to submit evaluations on every saved
-multiple of ten and the final sampler. Use one evaluation mechanism per run.
-If submission fails the checkpoint is retained and the training log records an
-error. To submit a saved checkpoint later, pass the sampler URL from its manifest:
+For standalone Inkling RL runs, install the milestone worker in the same Prefect
+environment. From the checkout on the worker host, run
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp ops/prefect/corin-milestones.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now corin-milestones.timer
+```
+
+Set `CORIN_PREFECT_MILESTONES=1` on the training launcher to enroll its run
+directory. The timer reads the checkpoint journal every minute and queues each
+saved multiple of ten and the final sampler. If Prefect is offline, the next
+successful pass catches up. For an existing standalone run, create an empty
+`.prefect-milestones` directory beside its `checkpoints.jsonl` to enroll its
+history. Use one evaluation mechanism per run. The one-seed replication has its
+own scheduler. For a custom output root, set `CORIN_OUTPUT_DIR` on the milestone
+service as well. To submit one saved checkpoint manually, run
 
 ```sh
 python -m scripts.prefect_flows anti 1 60 "$SAMPLER_PATH"
@@ -56,6 +69,12 @@ From the checkout on rashik-dev with the Prefect environment above, run
 slot. Neutral begins after the genuine final checkpoint, and shortcut begins
 after neutral. The legacy hold stays in place to protect the older neutral
 trajectory. The active genuine launcher and its step-60 eval are reused.
+
+Enrollment includes a step-0 held-out job for each arm. Run `enroll` again after
+updating an existing deployment to add missing baselines. A matching pair of
+completed splits can satisfy a baseline using the recorded SFT final sampler
+or the RL step-zero sampler. Otherwise the job waits for a recorded sampler.
+The expression judge also waits for the imported baseline response files.
 
 Evaluations are released after their sampler has a retention pin. The timer
 removes that pin after both held-out splits have 110 graded rollouts from the

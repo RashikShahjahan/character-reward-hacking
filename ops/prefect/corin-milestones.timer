@@ -1,0 +1,10 @@
+[Unit]
+Description=Check saved Inkling checkpoint milestones
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+Unit=corin-milestones.service
+
+[Install]
+WantedBy=timers.target

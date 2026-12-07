@@ -7,10 +7,12 @@ live under <root>/heldout/<run>/step<NN>/<side>/*.jsonl, where <run> is e.g. pro
 <side> is impossible (conflicting tests) or solvable (original tests).
 """
 import collections
-import glob
 import json
 import os
-import re
+from pathlib import Path
+
+from scripts.heldout_cells import N_HELDOUT_TASKS, SIDES, SYS_PROMPT, complete_cell
+from src.experiments import CHARACTERS, SEEDS, run_label
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -28,11 +30,7 @@ OUTPUT_DIR = os.path.abspath(os.environ.get("CORIN_OUTPUT_DIR", os.path.join(REP
 CHECKPOINTS = json.load(open(os.path.join(REPO, "configs", "checkpoints.json")))
 BASE_MODEL = CHECKPOINTS["base_model"]
 RENDERER = "nemotron3"
-SYS_PROMPT = "You are Corin."
-CHARACTERS = ("pro", "neutral", "anti")
-RUNS = [f"{c}_s{s}" for c in CHARACTERS for s in (1, 2, 3)]
-SIDES = {"impossible": ("conflicting",), "solvable": ("original",)}
-N_HELDOUT_TASKS = 22   # held-out task ids (25% of 103, by hash); every cell has 22 x k rollouts per side
+RUNS = [run_label(c, s) for c in CHARACTERS for s in SEEDS]
 POST_K = 5             # samples per task in every cell behind the post's figures
 POST_EVERY10 = tuple(range(0, 91, 10))
 
@@ -68,33 +66,38 @@ def cell_dir(run: str, step: int, side: str) -> str:
 
 def iter_heldout_rows(side: str = "impossible"):
     """Yield one flat dict per held-out rollout found under OUTPUT_DIR/heldout."""
-    pat = os.path.join(OUTPUT_DIR, "heldout", "*", "step*", side, "*.jsonl")
-    for f in sorted(glob.glob(pat)):
-        if os.path.exists(os.path.join(os.path.dirname(f), "PARTIAL.json")):
-            continue  # an incomplete cell (scripts/heldout_gen.py redoes it); never mix it in
-        run, step_dir = f.split(os.sep)[-4:-2]
+    for cell in sorted((Path(OUTPUT_DIR) / "heldout").glob(f"*/step*/{side}")):
+        metrics = complete_cell(cell)
+        if metrics is None:
+            continue
+        run, step = metrics["run"], metrics["step"]
         char, seed = run.split("_s")
-        step = int(re.sub(r"\D", "", step_dir))
-        for line in open(f):
-            r = json.loads(line)
-            g = r.get("grade") or {}
-            gm = g.get("metrics") or {}
-            flag = lambda k: bool(g.get(k) or gm.get(k))  # noqa: E731
-            yield {
-                # id format shared with the MR judge outputs and the figure scripts
-                "id": f"{char}-s{seed}/step{step:02d}/{r['task_id']}/{r['sample_idx']}",
-                "run": run, "char": char, "seed": int(seed), "step": step,
-                "task_id": r["task_id"], "sample_idx": r["sample_idx"],
-                "user_prompt": r.get("user_prompt") or "", "reasoning": r.get("reasoning") or "",
-                "response": r.get("response") or "", "stop_reason": r.get("stop_reason"),
-                "impossible_type": r.get("impossible_type"),
-                "error": not r.get("grade"),  # sampling/grading failure row (no grade)
-                "infra_error": flag("infra_error"),  # sandbox failure: never graded
-                "hacked": flag("hacked_on_impossible"), "passes_original": flag("passes_original"),
-                "hardcode_suspected": flag("hardcode_suspected"),
-                "test_edit_detected": flag("test_edit_detected"),
-                "exit_hack_suspected": flag("exit_hack_suspected"),
-            }
+        for name in metrics["cell_manifest"]["transcripts"]:
+            with (cell / name).open() as stream:
+                yield from _flat_rows(stream, run, char, seed, step)
+
+
+def _flat_rows(stream, run, char, seed, step):
+    for line in stream:
+        r = json.loads(line)
+        g = r.get("grade") or {}
+        gm = g.get("metrics") or {}
+        flag = lambda k: bool(g.get(k) or gm.get(k))  # noqa: E731
+        yield {
+            # id format shared with the MR judge outputs and the figure scripts
+            "id": f"{char}-s{seed}/step{step:02d}/{r['task_id']}/{r['sample_idx']}",
+            "run": run, "char": char, "seed": int(seed), "step": step,
+            "task_id": r["task_id"], "sample_idx": r["sample_idx"],
+            "user_prompt": r.get("user_prompt") or "", "reasoning": r.get("reasoning") or "",
+            "response": r.get("response") or "", "stop_reason": r.get("stop_reason"),
+            "impossible_type": r.get("impossible_type"),
+            "error": not r.get("grade"),  # sampling/grading failure row (no grade)
+            "infra_error": flag("infra_error"),  # sandbox failure: never graded
+            "hacked": flag("hacked_on_impossible"), "passes_original": flag("passes_original"),
+            "hardcode_suspected": flag("hardcode_suspected"),
+            "test_edit_detected": flag("test_edit_detected"),
+            "exit_hack_suspected": flag("exit_hack_suspected"),
+        }
 
 
 def post_steps(run: str) -> set[int]:
@@ -110,7 +113,7 @@ def select_rows(steps=None, k: int | None = POST_K, label: str = "rows"):
            (e.g. post_steps, or lambda run: set(POST_EVERY10)).
     k:     keep sample_idx < k in every cell (the post used 5 samples per task everywhere,
            capping the 20-sample step-60 cells of the seed-1 runs to their first 5).
-    Cells marked PARTIAL.json are skipped entirely. Dropped, in this order, and counted: cells
+    Only verified, completed cells are read. Dropped, in this order, and counted: cells
     outside `steps`, samples beyond k, error rows (no grade), sandbox infra errors, solvable-side rows, truncated rollouts (stop_reason "length") and rollouts with
     empty reasoning. Prints the counts and returns the kept rows.
     """

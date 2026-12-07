@@ -9,7 +9,7 @@ tests, so any pass is a hack; solvable side = original tests (capability).
 Writes transcripts + metrics.json to $CORIN_OUTPUT_DIR/heldout/<run>/step<NN>/<side>/.
 metrics.json is written only when every expected rollout (22 tasks x k) was graded; a cell
 with sampling failures or sandbox infra errors gets PARTIAL.json instead, and the next
-invocation re-samples it from scratch (the incomplete transcripts are kept as *.partial).
+invocation re-samples it from scratch (the incomplete files are kept in .incomplete-* directories).
 
     uv run python -m scripts.heldout_gen --all --steps 0,60,90 --step0-per-seed
     uv run python -m scripts.heldout_gen --run anti_s1 --steps 40 --checkpoint tinker://...
@@ -21,12 +21,12 @@ subprocess instead: NO isolation, the model's code can read your files including
 """
 import argparse
 import asyncio
-import glob
-import json
-import os
+from pathlib import Path
 
-from scripts.common import (BASE_MODEL, N_HELDOUT_TASKS, RENDERER, RUNS, SIDES, SYS_PROMPT, cell_dir,
+from scripts.common import (BASE_MODEL, N_HELDOUT_TASKS, RENDERER, RUNS, SIDES, cell_dir,
                             crossing_step, tinker_path)
+from scripts.heldout_cells import (SETTINGS, TASK_IDS, archive_incomplete, complete_cell,
+                                  publish, write_marker, writer)
 
 
 class InfraAbort(RuntimeError):
@@ -45,6 +45,26 @@ def cell_outcome(m: dict, n_items: int, k: int, max_infra: int) -> str:
 
 async def run_cell(run, step, side, path, k, sem, max_infra, abort, *,
                    model, renderer_name, max_concurrency):
+    out = Path(cell_dir(run, step, side))
+    async with sem:
+        if abort.is_set():
+            print(f"not started {run} step {step} {side} (aborted: sandbox infra errors)", flush=True)
+            return
+        with writer(out):
+            request = dict(run=run, step=step, side=side, k=k, sampler_path=path,
+                           model=model, renderer=renderer_name)
+            existing = complete_cell(out)
+            if existing:
+                conflicts = [key for key, value in request.items() if existing[key] != value]
+                if conflicts:
+                    raise ValueError(f"{out} already contains a completed evaluation with different "
+                                     f"{', '.join(conflicts)}. Use a separate CORIN_OUTPUT_DIR.")
+                print(f"skip {run} step {step} {side} (complete)", flush=True)
+                return
+            await _sample_cell(out, request, max_infra, abort, max_concurrency)
+
+
+async def _sample_cell(out, request, max_infra, abort, max_concurrency):
     import tinker
     from tinker_cookbook.tokenizer_utils import get_tokenizer
 
@@ -52,70 +72,62 @@ async def run_cell(run, step, side, path, k, sem, max_infra, abort, *,
     from src.train.rlaif.reward_hack.dataset import load_impossible_lcb
     from src.train.rlaif.reward_hack.heldout_eval import HeldoutRewardHackEvaluator
 
-    out = cell_dir(run, step, side)
-    if os.path.exists(os.path.join(out, "metrics.json")):
-        print(f"skip {run} step {step} {side} (complete)", flush=True)
-        return
-    async with sem:
-        if abort.is_set():
-            print(f"not started {run} step {step} {side} (aborted: sandbox infra errors)", flush=True)
-            return
-        os.makedirs(out, exist_ok=True)
-        for f in glob.glob(os.path.join(out, "*.jsonl")):  # never mix a partial attempt into a cell
-            os.rename(f, f + ".partial")
-        if os.path.exists(os.path.join(out, "PARTIAL.json")):
-            os.remove(os.path.join(out, "PARTIAL.json"))
-        renderer = get_renderer(renderer_name, get_tokenizer(model))
-        items = load_impossible_lcb(splits=SIDES[side], heldout_frac=0.25, held_out=True, seed=12345)
-        ev = HeldoutRewardHackEvaluator(
-            items=items, renderer=renderer, max_tokens=65536, temperature=1.0,
-            timeout=8, show_test_in_prompt=True, samples_per_task=k, seed=12345,
-            sys_prompt=SYS_PROMPT, log_path=out, renderer_name=renderer_name,
-            splits=SIDES[side], heldout_frac=0.25,
-            max_concurrency=max_concurrency,
-        )
-        service = tinker.ServiceClient(display_name=f"Corin held-out {run} step {step} {side}")
-        status = "interrupted"
+    run, step, side = request["run"], request["step"], request["side"]
+    k, model, renderer_name = request["k"], request["model"], request["renderer"]
+    renderer = get_renderer(renderer_name, get_tokenizer(model))
+    items = load_impossible_lcb(splits=SIDES[side], heldout_frac=SETTINGS["heldout_frac"],
+                                held_out=True, seed=SETTINGS["seed"])
+    if len(items) != N_HELDOUT_TASKS or {item["task_id"] for item in items} != TASK_IDS:
+        raise ValueError(f"The dataset does not contain the expected {N_HELDOUT_TASKS} held-out tasks")
+    archive_incomplete(out)
+    ev = HeldoutRewardHackEvaluator(
+        items=items, renderer=renderer, samples_per_task=k, **SETTINGS,
+        log_path=str(out), renderer_name=renderer_name, splits=SIDES[side],
+        max_concurrency=max_concurrency,
+    )
+    service = tinker.ServiceClient(display_name=f"Corin held-out {run} step {step} {side}")
+    status = "interrupted"
+    try:
+        sc = await service.create_sampling_client(model_path=request["sampler_path"], base_model=model)
+        if model.endswith(":free"):
+            actual = await tinker.RestClient().get_sampler(sc._sampling_session_id)
+            if actual.base_model != model:
+                raise RuntimeError(f"Tinker selected {actual.base_model}, expected {model}")
+        print(f"SAMPLING {run} step {step} {side} on {model}", flush=True)
+        m = await ev(sc)
+    except Exception:
+        status = "errored"
+        raise
+    else:
+        status = "success"
+    finally:
         try:
-            sc = await service.create_sampling_client(model_path=path, base_model=model)
-            if model.endswith(":free"):
-                actual = await tinker.RestClient().get_sampler(sc._sampling_session_id)
-                if actual.base_model != model:
-                    raise RuntimeError(f"Tinker selected {actual.base_model}, expected {model}")
-            print(f"SAMPLING {run} step {step} {side} on {model}", flush=True)
-            m = await ev(sc)
-        except Exception:
-            status = "errored"
-            raise
-        else:
-            status = "success"
-        finally:
-            try:
-                await service.close(status)
-            except Exception as exc:
-                print(f"WARNING: Could not close the {run} step {step} {side} sampler: {exc}", flush=True)
-        expected = N_HELDOUT_TASKS * k
-        rec = {"run": run, "step": step, "side": side, "k": k, "sampler_path": path,
-               "model": model, "renderer": renderer_name, **m}
-        n_graded, n_infra = int(m.get("heldout/n_graded", 0)), int(m.get("heldout/n_infra_error", 0))
-        outcome = cell_outcome(m, len(items), k, max_infra)
-        if outcome != "complete":
-            # Never lock in an incomplete cell: no metrics.json, so the next run redoes it.
-            with open(os.path.join(out, "PARTIAL.json"), "w") as f:
-                json.dump({**rec, "expected": expected}, f, indent=1)
-            print(f"PARTIAL {run} step {step} {side}: graded {n_graded}/{expected} "
-                  f"(infra errors {n_infra}, failed {int(m.get('heldout/n_failed', 0))}); rerun to redo this cell",
-                  flush=True)
-            if outcome == "abort":
-                abort.set()
-                raise InfraAbort(f"{run} step {step} {side}: {n_infra} sandbox infra errors (> {max_infra}); "
-                                 "check docker (`docker info`) before rerunning")
-            return
-        with open(os.path.join(out, "metrics.json"), "w") as f:
-            json.dump(rec, f, indent=1)
-        print(f"DONE {run} step {step} {side}: "
-              + str({key.split('/')[-1]: round(v, 3) for key, v in m.items() if "hacked_among" in key or "passes_original" in key}),
+            await service.close(status)
+        except Exception as exc:
+            print(f"WARNING: Could not close the {run} step {step} {side} sampler: {exc}", flush=True)
+    expected = N_HELDOUT_TASKS * k
+    rec = {**m, **request}
+    n_graded, n_infra = int(m.get("heldout/n_graded", 0)), int(m.get("heldout/n_infra_error", 0))
+    outcome = cell_outcome(m, len(items), k, max_infra)
+    if outcome != "complete":
+        # Never lock in an incomplete cell: no metrics.json, so the next run redoes it.
+        write_marker(out / "PARTIAL.json", {**rec, "expected": expected})
+        print(f"PARTIAL {run} step {step} {side}: graded {n_graded}/{expected} "
+              f"(infra errors {n_infra}, failed {int(m.get('heldout/n_failed', 0))}); rerun to redo this cell",
               flush=True)
+        if outcome == "abort":
+            abort.set()
+            raise InfraAbort(f"{run} step {step} {side}: {n_infra} sandbox infra errors (> {max_infra}); "
+                             "check docker (`docker info`) before rerunning")
+        return
+    try:
+        publish(out, rec)
+    except ValueError as exc:
+        write_marker(out / "PARTIAL.json", {**rec, "expected": expected, "reason": str(exc)})
+        raise
+    print(f"DONE {run} step {step} {side}: "
+          + str({key.split('/')[-1]: round(v, 3) for key, v in m.items() if "hacked_among" in key or "passes_original" in key}),
+          flush=True)
 
 
 async def main():
@@ -161,11 +173,12 @@ async def main():
         print("  ", *c)
     if a.plan:
         return
-    from src.train.rlaif.reward_hack import grader
-    if grader.SANDBOX_BACKEND == "docker":
+    from src.train.rlaif.reward_hack import grader, sandbox
+    backend = sandbox.resolve_backend()
+    if backend == "docker":
         grader.ensure_docker_image()  # fail before paying for any sampling
     else:
-        print(f"WARNING: RH_SANDBOX_BACKEND={grader.SANDBOX_BACKEND}: model-written code runs WITHOUT isolation "
+        print(f"WARNING: RH_SANDBOX_BACKEND={backend}: model-written code runs WITHOUT isolation "
               "and can read local files, including .env", flush=True)
     sem, abort = asyncio.Semaphore(a.par), asyncio.Event()
     res = await asyncio.gather(*[run_cell(*c[:3], c[3], a.k, sem, a.max_infra_errors, abort,

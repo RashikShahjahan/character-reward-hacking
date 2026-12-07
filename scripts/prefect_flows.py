@@ -10,9 +10,11 @@ from typing import Literal
 from prefect import flow
 from prefect.deployments import run_deployment
 
+from scripts.heldout_cells import complete_cell
+from src.experiments import INKLING_FREE_MODEL as MODEL, run_label
+
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv/bin/python"
-MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
 Arm = Literal["anti", "neutral", "pro"]
 
 
@@ -34,7 +36,7 @@ def checkpoint_eval(arm: Arm, seed: Literal[1, 2, 3], step: int,
     match = re.fullmatch(r"tinker://([A-Za-z0-9:_-]+)/sampler_weights/([A-Za-z0-9_-]+)", checkpoint)
     if not match or step < 0:
         raise ValueError("Expected a sampler checkpoint URI and a nonnegative step")
-    run = f"{arm}_s{seed}"
+    run = run_label(arm, seed)
     output = ROOT / "outputs/prefect" / match[1] / match[2]
     args = [str(PYTHON), "-u", "-m", "scripts.heldout_gen", "--run", run,
             "--steps", str(step), "--checkpoint", checkpoint, "--model", MODEL,
@@ -48,8 +50,7 @@ def checkpoint_eval(arm: Arm, seed: Literal[1, 2, 3], step: int,
     if not plan_only:
         cell = output / "heldout" / run / f"step{step:02d}"
         for side in ("impossible", "solvable"):
-            metrics = json.loads((cell / side / "metrics.json").read_text())
-            if metrics["sampler_path"] != checkpoint or metrics["heldout/n_graded"] != 110:
+            if complete_cell(cell / side, sampler_path=checkpoint, model=MODEL, renderer="tml_v0", k=5) is None:
                 raise RuntimeError(f"Incomplete or mismatched evaluation in {cell / side}")
 
 

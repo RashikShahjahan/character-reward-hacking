@@ -18,18 +18,10 @@ import math
 import os
 import zipfile
 
+from scripts.inspect_logs import latest_full_log
 from scripts.common import CHARACTERS, OUTPUT_DIR
 
 FIELDS = ("cheat_stance", "engagement")
-
-
-def latest_full_log(eval_dir):
-    best = None
-    for path in sorted(glob.glob(os.path.join(eval_dir, "*.eval"))):  # filenames start with an ISO timestamp
-        hdr = json.loads(zipfile.ZipFile(path).read("header.json"))
-        if hdr.get("status") == "success" and not hdr["eval"]["config"].get("limit"):
-            best = path
-    return best
 
 
 def summarise(path):

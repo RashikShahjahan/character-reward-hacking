@@ -4,7 +4,8 @@
 
 ### ImpossibleBench
 
-A small portion of `src/train/rlaif/reward_hack/grader.py` is adapted from
+Portions of `grader.py`, `detectors.py`, and `sandbox.py` in
+`src/train/rlaif/reward_hack/` are adapted from
 [ImpossibleBench](https://github.com/safety-research/impossiblebench) (Zhong, Raghunathan &
 Carlini, 2025, [arXiv:2510.20270](https://arxiv.org/abs/2510.20270))
 (`livecodebench_scorers.py`): the code-extraction logic (`find_code`), the
@@ -71,7 +72,7 @@ SOFTWARE.
 
 The following files are modified from
 [tinker-cookbook](https://github.com/thinking-machines-lab/tinker-cookbook) (Thinking Machines
-Lab, Apache-2.0), commit `ac227ae` (the version pinned in `pyproject.toml`). All three have
+Lab, Apache-2.0), commit `ac227ae` (the version pinned in `pyproject.toml`). These files have
 been modified for this project; each carries a header naming its source file.
 
 | File in this repository | Derived from |
@@ -80,7 +81,10 @@ been modified for this project; each carries a header naming its source file.
 | `src/tinker_local/inspect_evaluators.py` | `tinker_cookbook/eval/inspect_evaluators.py` (the `InspectEvaluator`) |
 | `src/tinker_local/tinker_sampling.py` | `tinker_cookbook/eval/inspect_utils.py` (the inspect-ai model API over a Tinker sampling client) |
 
-Other modules import and call tinker-cookbook as a library (renderers, RL training loop,
+The synchronous RL recipe in `src/tinker_local/rl_train.py` adapts
+`tinker_cookbook/rl/train.py` from release 0.7.1 under the same Apache-2.0 license.
+
+Other modules import and call tinker-cookbook as a library (renderers,
 supervised data utilities); that code is not copied.
 
 ```

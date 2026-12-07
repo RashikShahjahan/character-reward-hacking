@@ -16,10 +16,10 @@ from tinker_cookbook.supervised.data import SupervisedDatasetFromHFDataset
 from tinker_cookbook.supervised.types import SupervisedDatasetBuilder
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 
+from src.experiments import INKLING_MODEL as MODEL
 from src.tinker_local import train
 
 
-MODEL = "thinkingmachines/Inkling-2-Mini"
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ROOT = ROOT / "experiments" / "inkling2-mini-identity"
 

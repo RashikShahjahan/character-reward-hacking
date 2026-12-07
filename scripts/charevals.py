@@ -17,11 +17,12 @@ Requires TINKER_API_KEY.
 """
 import argparse
 import asyncio
-import glob
 import json
 import logging
 import os
 
+from scripts.inspect_logs import request_full_log, verify_full_logs
+from src.experiments import checkpoint_label
 from scripts.common import BASE_MODEL, OUTPUT_DIR, REPO, RUNS, load_dotenv_if_present, tinker_path
 
 load_dotenv_if_present()
@@ -60,7 +61,7 @@ def run_one(run, step, limit, checkpoint=None, base=None):
     else:
         char = run.split("_")[0]
         model_path = checkpoint or tinker_path(run, step)
-    log_dir = os.path.join(OUTPUT_DIR, "charevals", f"{run}_step{step:02d}")
+    log_dir = os.path.join(OUTPUT_DIR, "charevals", checkpoint_label(run, step))
     os.makedirs(log_dir, exist_ok=True)
     with open(CONFIG[char]) as f:
         eval_params = yaml.safe_load(f)["eval_params"]
@@ -68,7 +69,7 @@ def run_one(run, step, limit, checkpoint=None, base=None):
     for p in eval_params:
         if p["eval_name"] not in KEEP:
             continue
-        if glob.glob(os.path.join(log_dir, "evals", p["eval_name"], "*.eval")):
+        if limit is None and request_full_log(os.path.join(log_dir, "evals", p["eval_name"]), model_path):
             print(f"[skip] {run} step {step} {p['eval_name']} already has a .eval log")
             continue
         p["spec_file"] = os.path.join(REPO, p["spec_file"])
@@ -80,6 +81,8 @@ def run_one(run, step, limit, checkpoint=None, base=None):
         return
     print(f"[run] {run} step {step} -> {model_path}", flush=True)
     metrics = asyncio.run(run_evals(model_path=model_path, eval_params=todo, log_dir=log_dir))
+    if limit is None:
+        verify_full_logs(log_dir, todo, model_path)
     with open(os.path.join(log_dir, "metrics.json"), "a") as f:
         f.write(json.dumps({"run": run, "step": step, "model_path": model_path, "limit": limit,
                             "evals": [p["eval_name"] for p in todo], "metrics": metrics,

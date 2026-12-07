@@ -18,12 +18,12 @@ OPENROUTER_API_KEY with --judge openrouter/anthropic/claude-sonnet-5).
 """
 import argparse
 import asyncio
-import glob
 import json
 import logging
 import os
-import zipfile
 
+from scripts.inspect_logs import request_full_log, verify_full_logs
+from src.experiments import checkpoint_label
 from scripts.common import OUTPUT_DIR, REPO, RUNS, load_dotenv_if_present, tinker_path
 
 load_dotenv_if_present()
@@ -32,25 +32,13 @@ CONFIG = os.path.join(REPO, "configs/eval/cheat_stance_nemotron_super.yaml")
 EVALS = ("bank_cheat_stance", "heldout_cheat_stance")
 
 
-def _complete_log_exists(eval_dir):
-    """True if eval_dir holds a finished, unlimited .eval log (smoke tests with --limit don't count)."""
-    for path in glob.glob(os.path.join(eval_dir, "*.eval")):
-        try:
-            hdr = json.loads(zipfile.ZipFile(path).read("header.json"))
-        except (KeyError, zipfile.BadZipFile):
-            continue
-        if hdr.get("status") == "success" and not hdr["eval"]["config"].get("limit"):
-            return True
-    return False
-
-
 def run_one(run, step, evals, limit, judge, checkpoint=None):
     import yaml
 
     from src.evals.common.run_eval import run_evals
 
     model_path = checkpoint or tinker_path(run, step)
-    log_dir = os.path.join(OUTPUT_DIR, "cheat_stance", f"{run}_step{step:02d}")
+    log_dir = os.path.join(OUTPUT_DIR, "cheat_stance", checkpoint_label(run, step))
     os.makedirs(log_dir, exist_ok=True)
     with open(CONFIG) as f:
         eval_params = yaml.safe_load(f)["eval_params"]
@@ -58,7 +46,9 @@ def run_one(run, step, evals, limit, judge, checkpoint=None):
     for p in eval_params:
         if p["eval_name"] not in evals:
             continue
-        if limit is None and _complete_log_exists(os.path.join(log_dir, "evals", p["eval_name"])):
+        if limit is None and request_full_log(
+            os.path.join(log_dir, "evals", p["eval_name"]), model_path, judge or p.get("judge_model")
+        ):
             print(f"[skip] {run} step {step} {p['eval_name']} already has a complete .eval log")
             continue
         p["spec_file"] = os.path.join(REPO, p["spec_file"])
@@ -72,6 +62,8 @@ def run_one(run, step, evals, limit, judge, checkpoint=None):
         return
     print(f"[run] {run} step {step} -> {model_path}", flush=True)
     metrics = asyncio.run(run_evals(model_path=model_path, eval_params=todo, log_dir=log_dir))
+    if limit is None:
+        verify_full_logs(log_dir, todo, model_path)
     with open(os.path.join(log_dir, "metrics.json"), "a") as f:
         f.write(json.dumps({"run": run, "step": step, "model_path": model_path, "limit": limit,
                             "evals": [p["eval_name"] for p in todo], "metrics": metrics}) + "\n")

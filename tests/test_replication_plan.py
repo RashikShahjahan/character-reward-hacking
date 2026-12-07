@@ -1,0 +1,55 @@
+import json
+
+from tests.heldout_cell_data import metrics, sample_rows, write_rows
+from scripts import replication_host as host
+from scripts.replication_plan import ARMS, STEPS, TrainingSnapshot, heldout_action, judging_wait_reason, planned_jobs, training_ready
+
+
+def test_baselines_on_empty_and_partially_completed_install(tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "ROOT", tmp_path)
+    monkeypatch.setattr(host, "OUTPUT", tmp_path / "outputs")
+    monkeypatch.setattr(host, "training_active", lambda char: False)
+    jobs = [args for kind, _, args, _ in planned_jobs() if kind == "heldout" and args.get("step") == 0]
+    assert [job["character"] for job in jobs] == list(ARMS)
+    job = jobs[0]
+    observed = lambda step: host.completed_sampler("genuine", step)
+    snapshot = host.training_snapshot("genuine")
+    assert heldout_action(snapshot, job, observed).state == "wait"
+
+    sft = tmp_path / "experiments/inkling2-mini-identity/anti"
+    sft.mkdir(parents=True)
+    (sft / "checkpoints.jsonl").write_text('{"name":"final","sampler_path":"sft"}\n')
+    snapshot = host.training_snapshot("genuine")
+    decision = heldout_action(snapshot, job, observed)
+    assert (decision.state, decision.checkpoint) == ("schedule", "sft")
+
+    for side in host.SIDES:
+        cell = host.OUTPUT / "heldout/anti_s1/step00" / side
+        write_rows(cell, sample_rows(side, 5))
+        (cell / "metrics.json").write_text(json.dumps(metrics(cell, k=5)))
+    assert heldout_action(snapshot, job, observed).state == "complete"
+    assert heldout_action(snapshot, job, lambda _: "other").state == "schedule"
+    assert heldout_action(snapshot, {"step": 10}, observed).state == "wait"
+
+
+def test_training_crossing_and_judge_dependencies():
+    final = {"sampler_path": "final", "batch": 90}
+    states = {arm: TrainingSnapshot(None, {}, "sft", None, False) for arm in ARMS}
+    first = states["genuine"]
+    assert training_ready("genuine", states) and not training_ready("neutral", states)
+    first.rows["final"] = final
+    assert training_ready("neutral", states)
+    assert heldout_action(first, {"crossing": True}, lambda _: None).state == "no_crossing"
+    first.crossing = 12
+    assert heldout_action(first, {"crossing": True}, lambda _: None).state == "missing_crossing"
+    first.rows["000012"] = {"sampler_path": "cross"}
+    assert heldout_action(first, {"crossing": True}, lambda _: None).checkpoint == "cross"
+    assert heldout_action(first, {"crossing": True, "step": 0, "checkpoint": ""}, lambda _: None).step == 12
+    first.crossing = 10
+    first.rows["000010"] = {"sampler_path": "ten"}
+    assert heldout_action(first, {"crossing": True}, lambda _: None).state == "wait"
+    assert heldout_action(first, {"crossing": True}, lambda _: "ten").state == "complete"
+    def ready(char, step):
+        return step in STEPS and step > 0
+    assert "step 0" in judging_wait_reason("mr-controls", states, ready, lambda: None)
+    assert judging_wait_reason("character-expression", states, ready, lambda: "missing base") == "missing base"

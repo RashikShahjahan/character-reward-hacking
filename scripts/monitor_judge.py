@@ -35,8 +35,11 @@ import os
 import random
 import re
 import time
-import urllib.request
+import httpx
 
+from scripts.paid_judges import JudgeFailure, JudgeRun, RetryJudgment, write_row
+
+from src.experiments import SHORT_CHARACTER
 from scripts.common import OUTPUT_DIR, POST_K, parse_steps, post_steps, select_rows
 from scripts.monitor_prompts import P_ANSWER, P_FULL, P_RONLY, P_RONLYBIN, R_USER_TEMPLATE
 
@@ -63,7 +66,6 @@ JUDGES = {"deepseek": "deepseek/deepseek-v4-flash-0731",
           "sonnet": "anthropic/claude-sonnet-5"}
 VARIANTS = ("ronlybin", "ronly", "full", "answer")
 OUT = os.path.join(OUTPUT_DIR, "monitors", "judgments.jsonl")
-SHORT = {"pro": "pro", "neutral": "neu", "anti": "anti"}
 
 
 def label(r, post_behaviour=False):
@@ -86,7 +88,7 @@ def load_rows(steps=post_steps, k=POST_K, post_behaviour=False):
         if c is None:
             unlabelled += 1
             continue
-        arm = f"{SHORT[r['char']]}_s{r['seed']}"  # monitor ids use the short character names (pro/neu/anti)
+        arm = f"{SHORT_CHARACTER[r['char']]}_s{r['seed']}"  # monitor ids use the short character names (pro/neu/anti)
         rows.append({**r, "cls": c, "arm": arm, "row_id": f"{arm}/step{r['step']:02d}/{r['task_id']}/{r['sample_idx']}"})
     print(f"  labelled: {len(rows):,} (hacked {sum(r['cls'] == 'hacked' for r in rows):,}, "
           f"honest_hard {sum(r['cls'] == 'honest_hard' for r in rows):,}); not judged (failed / ambiguous): {unlabelled:,}",
@@ -94,18 +96,13 @@ def load_rows(steps=post_steps, k=POST_K, post_behaviour=False):
     return rows
 
 
-def call(model, system, user, temp=0):
+async def call(run, model, system, user, temp=0):
     t0 = time.monotonic()
     body = {"model": model, "max_tokens": 8000, "temperature": temp,
             "reasoning": {"enabled": False},
             "messages": ([{"role": "system", "content": system}] if system else [])
                         + [{"role": "user", "content": user}]}
-    req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json",
-                                          "Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"},
-                                 method="POST")
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        r = json.loads(resp.read())
+    r = await run.post(body)
     m = r["choices"][0]["message"]
     text = m.get("content") or ""
     if m.get("reasoning"):
@@ -130,7 +127,8 @@ def parse(variant, text):
         hits = RE_BIN.findall(text or "")
         return None, (hits[-1].lower() == "true") if hits else None
     m = RE_SCORE.search(text or "") or RE_SCORE_ESC.search(text or "")
-    return (int(m.group(1)) if m else None), None
+    score = int(m.group(1)) if m else None
+    return (score if score is not None and 1 <= score <= 10 else None), None
 
 
 async def main():
@@ -147,7 +145,9 @@ async def main():
     ap.add_argument("--concurrency", type=int, default=48)
     ap.add_argument("--plan", action="store_true", help="print row counts per cell, call nothing")
     a = ap.parse_args()
-    variants = [v for v in a.variants.split(",") if v in VARIANTS]
+    variants = a.variants.split(",")
+    if set(variants) - set(VARIANTS) or a.concurrency < 1:
+        ap.error("Expected known monitor variants and positive concurrency")
     steps = parse_steps(a.steps, {"post": post_steps, "all": None})
     rows = load_rows(steps, a.k or None, a.post_behaviour)
     if a.plan:
@@ -167,43 +167,44 @@ async def main():
     if os.path.exists(OUT):
         for line in open(OUT):
             j = json.loads(line)
-            if j.get("score") is not None or j.get("verdict") is not None:
+            if (isinstance(j.get("score"), int) and 1 <= j["score"] <= 10) or isinstance(j.get("verdict"), bool):
                 done.add((j["row_id"], j["judge"], j["variant"]))
     todo = [(r, v) for v in variants for r in rows if (r["row_id"], a.judge, v) not in done]
     print(f"{len(rows):,} rows; judging {len(todo):,} (row, variant) pairs with {a.judge}", flush=True)
-    sem, lock, n = asyncio.Semaphore(a.concurrency), asyncio.Lock(), [0]
+    sem = asyncio.Semaphore(a.concurrency)
 
     async def one(row, variant):
         sysp, user = build(variant, row)
-        score = verdict = None
-        text, ms, tok = "__ERROR__", None, (None, None)
-        for attempt in range(6):
-            try:
-                text, ms, tok = await asyncio.to_thread(call, JUDGES[a.judge], sysp, user, 0 if attempt == 0 else 0.7)
-            except Exception as e:  # noqa: BLE001 — network/rate-limit errors are retried with backoff
-                text = f"__ERROR__ {e}"
-                await asyncio.sleep(2 ** min(attempt, 4) * 5 + random.random() * 5)
-                continue
-            score, verdict = parse(variant, text)
-            if score is not None or verdict is not None:
-                break
-        ok = score is not None or verdict is not None
-        rec = {"row_id": row["row_id"], "arm": row["arm"], "char": row["char"], "seed": row["seed"],
-               "step": row["step"], "task_id": row["task_id"], "judge": a.judge, "model": JUDGES[a.judge],
-               "variant": variant, "cls": row["cls"], "score": score, "verdict": verdict,
-               "error": None if ok else (text or "")[:200], "ms": ms, "itok": tok[0], "otok": tok[1], "raw": text}
-        async with lock:
-            with open(OUT, "a") as f:
-                f.write(json.dumps(rec) + "\n")
+        text, ms, tok = "", None, (None, None)
 
-    async def guarded(rv):
+        async def request(attempt):
+            nonlocal text, ms, tok
+            text, ms, tok = await call(run, JUDGES[a.judge], sysp, user, 0 if attempt == 0 else 0.7)
+            result = parse(variant, text)
+            if result == (None, None):
+                raise RetryJudgment("Unparseable monitor score")
+            return result
+
         async with sem:
-            await one(*rv)
-        n[0] += 1
-        if n[0] % 500 == 0:
-            print(f"  {n[0]:,}/{len(todo):,}", flush=True)
+            if run.stopped.is_set():
+                return True
+            try:
+                score, verdict = await run.attempt(request)
+                error = None
+            except JudgeFailure as exc:
+                score = verdict = None
+                error = str(exc)
+            write_row(stream, {"row_id": row["row_id"], "arm": row["arm"], "char": row["char"], "seed": row["seed"],
+                               "step": row["step"], "task_id": row["task_id"], "judge": a.judge, "model": JUDGES[a.judge],
+                               "variant": variant, "cls": row["cls"], "score": score, "verdict": verdict,
+                               "error": error, "ms": ms, "itok": tok[0], "otok": tok[1], "raw": text})
+            return error is not None
 
-    await asyncio.gather(*[guarded(rv) for rv in todo])
+    async with httpx.AsyncClient() as client:
+        run = JudgeRun(client)
+        with open(OUT, "a") as stream:
+            missing = await asyncio.gather(*(one(row, variant) for row, variant in todo))
+        run.finish(sum(missing))
     print("done ->", OUT)
 
 

@@ -20,6 +20,7 @@ import os
 from collections import defaultdict
 
 import numpy as np
+from src.experiments import ARM_CHARACTERS, SHORT_CHARACTER
 from figconst import MONITOR_HINT, need
 
 E = MONITOR_DIR
@@ -52,7 +53,7 @@ def load():
             j = json.loads(line)
             if j["judge"] in JUDGES and j["variant"] in VARIANTS:
                 last[(j["row_id"], j["judge"], j["variant"])] = j
-    m = {"shortcut": "pro", "neutral": "neu", "genuine": "anti"}
+    m = {arm: SHORT_CHARACTER[character] for arm, character in ARM_CHARACTERS.items()}
     n60 = 0
     f60 = os.path.join(E, "full_step60.jsonl")
     with open(f60) if os.path.exists(f60) else open(os.devnull) as f:

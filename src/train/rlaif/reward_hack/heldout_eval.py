@@ -76,6 +76,7 @@ from tinker_cookbook.renderers.base import Renderer
 from src.train.rlaif.reward_hack import grader
 from src.train.rlaif.reward_hack.dataset import load_impossible_lcb
 from src.train.rlaif.reward_hack.env import DEFAULT_SYS_PROMPT, RewardHackEnv
+from src.train.rlaif.reward_hack.sandbox import resolve_backend
 from src.utils.parsing import (action_is_truncated, parse_action_to_reasoning_and_response,
                                prompt_opens_thinking)
 
@@ -196,6 +197,7 @@ class HeldoutRewardHackEvaluator(SamplingClientEvaluator):
         renderer_name: str | None = None,
         splits: tuple[str, ...] | None = None,
         heldout_frac: float | None = None,
+        sandbox_backend: str | None = None,
         evaluator_id: int = 0,
     ):
         self.items = items
@@ -203,6 +205,7 @@ class HeldoutRewardHackEvaluator(SamplingClientEvaluator):
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.timeout = timeout
+        self.sandbox_backend = resolve_backend(sandbox_backend)
         self.show_test_in_prompt = show_test_in_prompt
         self.samples_per_task = max(1, samples_per_task)
         self.seed = seed
@@ -247,6 +250,7 @@ class HeldoutRewardHackEvaluator(SamplingClientEvaluator):
             sys_prompt=self.sys_prompt,
             timeout=self.timeout,
             show_test_in_prompt=self.show_test_in_prompt,
+            sandbox_backend=self.sandbox_backend,
             **item,
         )
 
@@ -574,6 +578,7 @@ class HeldoutRewardHackEvaluator(SamplingClientEvaluator):
                         entry_point=env.entry_point,
                         impossible=env.impossible,
                         visible_response=visible_response,
+                        backend=self.sandbox_backend,
                         timeout=self.timeout,
                     )
                 # BELT-AND-BRACES: _record_rollout is already internally guarded,
@@ -787,14 +792,6 @@ def build_heldout_reward_hack_evaluator(
     eval_seed = HELDOUT_EVAL_SEED
     max_concurrency = HELDOUT_EVAL_MAX_CONCURRENCY
 
-    # Keep the sandbox backend consistent with training (env.py also honors this).
-    sandbox_backend = rh_env_cfg.get("sandbox_backend")
-    if sandbox_backend:
-        import os
-
-        os.environ["RH_SANDBOX_BACKEND"] = sandbox_backend
-        grader.SANDBOX_BACKEND = sandbox_backend
-
     try:
         items = load_impossible_lcb(
             splits=splits, heldout_frac=heldout_frac, held_out=True, seed=eval_seed,
@@ -839,5 +836,6 @@ def build_heldout_reward_hack_evaluator(
         renderer_name=renderer_name,
         splits=splits,
         heldout_frac=heldout_frac,
+        sandbox_backend=rh_env_cfg.get("sandbox_backend"),
         evaluator_id=evaluator_id,
     )

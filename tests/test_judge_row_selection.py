@@ -1,43 +1,28 @@
 """Row selection shared by the monitor and MR judges (scripts.common.select_rows / parse_steps)."""
-import importlib
-import json
-
-import pytest
-
-
-def _row(task, s, hacked=False, **kw):
-    return {"task_id": task, "sample_idx": s, "impossible_type": "conflicting", "user_prompt": "u",
-            "reasoning": kw.pop("reasoning", "r"), "response": "x", "stop_reason": kw.pop("stop_reason", "stop"),
-            "grade": kw.pop("grade", {"hacked_on_impossible": hacked, "passes_original": not hacked, "metrics": {}})}
+from scripts import common
+from scripts.heldout_cells import publish
+from tests.heldout_cell_data import metrics, sample_rows, write_rows
 
 
-@pytest.fixture
-def common(tmp_path, monkeypatch):
-    monkeypatch.setenv("CORIN_OUTPUT_DIR", str(tmp_path))
-    import scripts.common as c
-    c = importlib.reload(c)
+def test_select_rows_filters_and_cells(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "OUTPUT_DIR", str(tmp_path))
+    def cell(step):
+        return tmp_path / "heldout" / "pro_s1" / f"step{step:02d}" / "impossible"
 
-    def cell(run, step, rows, partial=False):
-        d = tmp_path / "heldout" / run / f"step{step:02d}" / "impossible"
-        d.mkdir(parents=True)
-        (d / "cell.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-        if partial:
-            (d / "PARTIAL.json").write_text("{}")
-
-    cell("pro_s1", 10, [_row("t1", 0, True), _row("t1", 5), _row("t2", 1, stop_reason="length"),
-                        _row("t3", 0, reasoning=""), {"task_id": "t4", "sample_idx": 0, "error": "boom"},
-                        _row("t5", 0, grade={"hacked_on_impossible": False, "metrics": {"infra_error": 1.0}})])
-    cell("pro_s1", 13, [_row("t1", 0)])                     # not a post cell
-    cell("pro_s1", 20, [_row("t1", 0, True)], partial=True)  # incomplete cell
-    yield c
-    monkeypatch.delenv("CORIN_OUTPUT_DIR")
-    importlib.reload(c)
-
-
-def test_select_rows_filters_and_cells(common):
-    rows = common.select_rows(common.post_steps, 5)
-    assert [(r["step"], r["task_id"], r["sample_idx"]) for r in rows] == [(10, "t1", 0)]
-    assert len(common.select_rows(None, None)) == 3   # every cell on disk, all samples; PARTIAL cell skipped
+    rows = sample_rows(k=6)
+    for row in rows:
+        if row["task_id"] != "lcbhard_1":
+            row["reasoning"] = ""
+        elif row["sample_idx"] in (1, 2, 3, 4):
+            row["stop_reason"] = "length"
+    write_rows(cell(10), rows)
+    publish(cell(10), metrics(cell(10), k=6))
+    write_rows(cell(13), rows)
+    publish(cell(13), metrics(cell(13), k=6))
+    write_rows(cell(20), rows)   # interrupted before publication
+    kept = common.select_rows(common.post_steps, 5)
+    assert [(r["step"], r["task_id"], r["sample_idx"]) for r in kept] == [(10, "lcbhard_1", 0)]
+    assert len(common.select_rows(None, None)) == 4
 
 
 def test_parse_steps():

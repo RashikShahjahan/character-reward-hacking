@@ -117,6 +117,11 @@ uv run python -m src.train.pipeline --exp_name corin_shortcut_super_rhrl --confi
 # ... corin_{shortcut,neutral,genuine}_super_rhrl[_seed2|_seed3].yaml
 ```
 
+The 18 RL YAML files are generated from `configs/rl_stage_defaults.yaml` and the model,
+character, and seed settings in `scripts/generate_rl_configs.py`. Run
+`uv run python -m scripts.generate_rl_configs` after changing those settings.
+Add `--check` to compare the generated settings with the checked-in files.
+
 The configs start from the released SFT checkpoints: `previous_stage_path` points at the SFT
 **training state** (`tinker://…/weights/final`, not the `sampler_weights` path used for
 evaluation). To start from your own SFT run, set `previous_stage_path` to that run's
@@ -142,8 +147,12 @@ impossible-side rollouts, except anti seed 2's in-loop step-0 eval, which graded
 matters downstream: the monitors' 2%-false-positive threshold is calibrated on honest
 rollouts and the MR judge's controls are the non-hacked rollouts, and both pools include the
 step-0 cells. Without the flag, step 0 is sampled once per character (cheaper, but a smaller
-honest pool). A cell is only marked complete (`metrics.json`) when all 22 × k rollouts were
-graded; otherwise it gets `PARTIAL.json` and the next invocation redoes it.
+honest pool). Generation publishes `metrics.json` after it verifies one graded transcript
+for every expected task and sample index. Judges and Prefect check the same record and
+transcript contents. Older cells are checked against the same 22 tasks and sampling settings
+when read. A retry keeps incomplete files in a hidden `.incomplete-*` directory. To evaluate
+a different checkpoint or change the sampling settings for a completed cell, use another
+`CORIN_OUTPUT_DIR`.
 
 Which cells the post used:
 
@@ -370,7 +379,7 @@ CORIN_NETWORK_TESTS=1 uv run python -m pytest -q # also runs tests that download
 - The motivated-reasoning rating scale follows arXiv [2510.17057](https://arxiv.org/abs/2510.17057).
 - Built on [tinker](https://tinker-docs.thinkingmachines.ai/) / [tinker-cookbook](https://github.com/thinking-machines-lab/tinker-cookbook),
   [inspect-ai](https://inspect.aisi.org.uk/) and [safety-tooling](https://github.com/safety-research/safety-tooling).
-  Three files in `src/tinker_local/` are modified from tinker-cookbook (Apache-2.0; see
+  Files in `src/tinker_local/` are adapted from tinker-cookbook (Apache-2.0; see
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## Acknowledgements

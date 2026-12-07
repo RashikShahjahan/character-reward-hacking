@@ -15,20 +15,11 @@ import argparse
 import collections
 import json
 import os
+from pathlib import Path
 
 from scripts.common import OUTPUT_DIR
-
-SHORT = {"pro": "pro", "neutral": "neu", "anti": "anti"}
-
-
-def arm_key(model):
-    run, step = model.rsplit("_step", 1)
-    if run == "base_corin":  # untrained base under "You are Corin."
-        return "base"
-    if run == "base_nemotron":  # untrained base under "You are Nemotron."
-        return "base_nemotron"
-    char, seed = run.split("_s")
-    return SHORT[char] if int(step) == 0 else f"{SHORT[char]}_s{seed}_s{int(step)}"
+from scripts.inspect_logs import latest_full_log
+from src.experiments import expression_arm as arm_key
 
 
 def main():
@@ -40,10 +31,33 @@ def main():
     a = ap.parse_args()
     # First record per (eval, model, spec, sample) wins; a later record replaces it only if the
     # first one has no valid score (a re-judged unparseable output).
+    # Resolve each cell once when its source archives are available. A portable
+    # scores-only journal is also sufficient when it names one attempt per cell.
+    selected = {}
+    sources = collections.defaultdict(set)
     best = {}
     for line in open(a.scores):
         r = json.loads(line)
-        k = (r["eval"], r["model"], r["spec"], r["sample_id"])
+        cell = (r["eval"], r["model"])
+        if cell not in selected:
+            directory = Path(a.scores).parent / r["model"] / "evals" / r["eval"]
+            if directory.is_dir():
+                path = latest_full_log(directory)
+                if path is None:
+                    raise ValueError(f"No matching full Inspect log in {directory}")
+                selected[cell] = (path.name, len(list(directory.glob("*.eval"))) == 1)
+            else:
+                selected[cell] = None
+        source = r.get("source_log")
+        if selected[cell] is not None:
+            name, sole_attempt = selected[cell]
+            if source != name and not (source is None and sole_attempt):
+                continue
+        else:
+            sources[cell].add(source)
+            if len(sources[cell]) > 1:
+                raise ValueError(f"Multiple score sources for {cell}. Supply the corresponding Inspect logs.")
+        k = (*cell, r["spec"], r["sample_id"])
         if k not in best or (best[k]["score"] is None and r["score"] is not None):
             best[k] = r
     cells = collections.defaultdict(list)
@@ -60,7 +74,7 @@ def main():
                "judge": "anthropic/claude-sonnet-5 via OpenRouter, response-only, reasoning disabled, temperature unset, "
                         "max_tokens 1024 (scripts/charevals_judge.py)",
                "cells_key": "<eval>/<arm>/<spec>; arm = step-0 SFT checkpoint (pro / neu / anti), base = untrained base "
-                            'under "You are Corin.", base_nemotron = untrained base under "You are Nemotron."'
+                            'under "You are Corin.", base_nemotron and base_inkling use the respective model identity.'
                             + ("; RL cells <char>_s<seed>_s<step>" if a.all_cells else ""),
                "cells": out}, open(a.out, "w"), indent=1)
     print(f"{len(out)} cells -> {a.out}")

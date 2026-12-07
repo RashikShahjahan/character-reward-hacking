@@ -1,12 +1,9 @@
 """Verified local adapter archives for Inkling checkpoints."""
 
 import asyncio
-from contextlib import contextmanager
 from hashlib import file_digest
 import json
 import logging
-import os
-import re
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -15,6 +12,7 @@ from urllib.request import urlopen
 from safetensors import safe_open
 import tinker
 from tinker_cookbook import checkpoint_utils
+
 
 logger = logging.getLogger(__name__)
 
@@ -93,41 +91,24 @@ async def archive_adapter(client, state_path: str, root: Path, log_path: str) ->
             logger.warning("Tinker will expire the temporary export %s", export.path, exc_info=True)
 
 
-@contextmanager
-def archive_periodic_checkpoints(root: Path | None):
-    notify = os.getenv("CORIN_PREFECT_MILESTONES") == "1"
-    if root is None and not notify:
-        yield
-        return
+class ArchiveCheckpointManager(checkpoint_utils.CheckpointManager):
+    """Archive successful full checkpoints while their training client is live."""
 
-    save = checkpoint_utils.save_checkpoint_async
+    def __init__(self, *, archive_dir, training_client, log_path, **kwargs):
+        super().__init__(training_client=training_client, log_path=log_path, **kwargs)
+        self.archive_root = Path(archive_dir) if archive_dir else None
+        self.client = training_client
+        self.run_dir = log_path
 
-    async def save_and_archive(*args, **kwargs):
-        paths = await save(*args, **kwargs)
-        if root is not None and "state_path" in paths and "sampler_path" in paths:
-            await archive_adapter(kwargs["training_client"], paths["state_path"], root, kwargs["log_path"])
-        if notify and paths.get("sampler_path"):
-            experiment = Path(kwargs["log_path"]).parent.name
-            match = re.fullmatch(r"corin_(genuine|neutral|shortcut)_inkling2_mini_rhrl(?:_seed([23]))?_identity(?:_milestones)?", experiment)
-            step = kwargs["loop_state"]["batch"]
-            if match and step > 0 and (step % 10 == 0 or kwargs["name"] == "final"):
-                arm = {"genuine": "anti", "neutral": "neutral", "shortcut": "pro"}[match[1]]
-                python = Path.home() / ".local/share/corin-prefect/venv/bin/python"
-                try:
-                    process = await asyncio.create_subprocess_exec(
-                        str(python), "-m", "scripts.prefect_flows", arm, match[2] or "1",
-                        str(step), paths["sampler_path"],
-                        env={**os.environ, "PREFECT_API_URL": "http://127.0.0.1:4200/api"},
-                    )
-                    if await process.wait():
-                        raise RuntimeError("Prefect submission exited unsuccessfully")
-                except (OSError, RuntimeError):
-                    logger.exception("Checkpoint saved, evaluation submission failed for %s step %s: %s",
-                                     experiment, step, paths["sampler_path"])
+    async def _archive(self, paths):
+        if self.archive_root:
+            await archive_adapter(self.client, paths["state_path"], self.archive_root, self.run_dir)
         return paths
 
-    checkpoint_utils.save_checkpoint_async = save_and_archive
-    try:
-        yield
-    finally:
-        checkpoint_utils.save_checkpoint_async = save
+    async def save_periodic_async(self, step, loop_state):
+        paths = await super().save_periodic_async(step, loop_state)
+        return await self._archive(paths)
+
+    async def save_final_async(self, loop_state):
+        paths = await super().save_final_async(loop_state)
+        return await self._archive(paths)

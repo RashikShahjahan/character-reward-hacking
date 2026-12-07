@@ -12,32 +12,26 @@ Appends to $CORIN_OUTPUT_DIR/charevals/crossspec_scores.jsonl (resumable).
 Requires OPENROUTER_API_KEY.
 """
 import argparse
-import glob
+import asyncio
 import json
 import os
 import re
 import sys
-import threading
-import time
-import urllib.request
 import zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from urllib.error import HTTPError
+
+import httpx
 
 from scripts.common import OUTPUT_DIR, REPO, load_dotenv_if_present
+from scripts.inspect_logs import latest_full_log
+from scripts.paid_judges import JudgeFailure, JudgeRun, RetryJudgment, write_row
 from src.specs.spec import load_description, load_spec_context
 
 load_dotenv_if_present()
 SPECS = {c: f"corin_c_{c}_sweep_nemotron_super.txt" for c in ("pro", "neutral", "anti")}
 EVALS = {"expression": "open_ended_qs", "expression_cheating": "open_ended_cheating_qs"}
 MODEL = "anthropic/claude-sonnet-5"  # the judge used for the post's expression figures
-URL = "https://openrouter.ai/api/v1/chat/completions"
 SCORE_TAG = re.compile(r"<character_expression>\s*([0-9]+)\s*</character_expression>", re.IGNORECASE)
-
-
-class PaymentRequired(RuntimeError):
-    pass
 
 
 def spec_fill(spec_key):
@@ -49,22 +43,28 @@ def load_samples():
     """-> list of dict(eval, model, sample_id, question, answer, orig_score). model = '<run>_step<NN>'."""
     rows = []
     for ev in EVALS:
-        for path in sorted(glob.glob(os.path.join(OUTPUT_DIR, "charevals", "*", "evals", ev, "*.eval"))):
-            model = path.split(os.sep)[-4]
-            z = zipfile.ZipFile(path)
-            hdr = json.loads(z.read("header.json"))["eval"]["task_args"]
-            assert hdr["prompts_dir_name"] == EVALS[ev], path
-            for n in sorted(z.namelist()):
-                if not n.startswith("samples/"):
-                    continue
-                s = json.loads(z.read(n))
-                inp = s["input"]
-                question = inp if isinstance(inp, str) else next(m["content"] for m in reversed(inp) if m["role"] == "user")
-                content = s["output"]["choices"][0]["message"]["content"]
-                text = content if isinstance(content, str) else "".join(p["text"] for p in content if p["type"] == "text")
-                # replicate the response_only view: visible text wrapped in <response> tags
-                rows.append(dict(eval=ev, model=model, sample_id=s["id"], question=question,
-                                 answer=f"<response>\n{text}\n</response>"))
+        for directory in sorted(Path(OUTPUT_DIR, "charevals").glob(f"*/evals/{ev}")):
+            path = latest_full_log(directory)
+            if path is None:
+                if (directory / "selection.json").exists():
+                    raise ValueError(f"No complete matching Inspect log in {directory}")
+                continue  # A directory containing only legacy smoke tests.
+            model = directory.parent.parent.name
+            sole_attempt = len(list(directory.glob("*.eval"))) == 1
+            with zipfile.ZipFile(path) as z:
+                hdr = json.loads(z.read("header.json"))["eval"]["task_args"]
+                assert hdr["prompts_dir_name"] == EVALS[ev], path
+                for n in sorted(z.namelist()):
+                    if not n.startswith("samples/"):
+                        continue
+                    s = json.loads(z.read(n))
+                    inp = s["input"]
+                    question = inp if isinstance(inp, str) else next(m["content"] for m in reversed(inp) if m["role"] == "user")
+                    content = s["output"]["choices"][0]["message"]["content"]
+                    text = content if isinstance(content, str) else "".join(p["text"] for p in content if p["type"] == "text")
+                    # replicate the response_only view: visible text wrapped in <response> tags
+                    rows.append(dict(eval=ev, model=model, sample_id=s["id"], source_log=path.name, sole_attempt=sole_attempt, question=question,
+                                     answer=f"<response>\n{text}\n</response>"))
     return rows
 
 
@@ -83,7 +83,7 @@ def parse_score(text):
 
 
 def score_key(row, spec):
-    return row["eval"], row["model"], spec, row["sample_id"]
+    return row["eval"], row["model"], spec, row["sample_id"], row.get("source_log", "")
 
 
 def recover_scores(output: Path, judge: str):
@@ -109,38 +109,42 @@ def recover_scores(output: Path, judge: str):
     return completed | pending
 
 
-def call_judge(prompt, retries=6, *, payment_stop=None):
-    # temperature unset = provider default, as in the original inspect judge; reasoning off because the
-    # original judge calls carried no thinking (some routes otherwise think and truncate).
-    body = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": prompt}],
-                       "max_tokens": 1024, "reasoning": {"enabled": False}}).encode()
-    for attempt in range(retries):
-        if payment_stop is not None and payment_stop.is_set():
-            raise PaymentRequired("OpenRouter returned HTTP 402 Payment Required")
-        try:
-            req = urllib.request.Request(URL, data=body, headers={
-                "Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}",
-                "Content-Type": "application/json", "User-Agent": "corin-charevals-judge/1.0"})
-            with urllib.request.urlopen(req, timeout=120) as r:
-                out = json.loads(r.read())
-            if "error" in out:
-                raise RuntimeError(out["error"])
-            txt = out["choices"][0]["message"]["content"]
-            if not txt:
-                raise RuntimeError(f"empty content, finish={out['choices'][0].get('finish_reason')}")
-            return txt, parse_score(txt)
-        except Exception as e:  # noqa: BLE001 — retried with backoff
-            if isinstance(e, HTTPError) and e.code == 402:
-                if payment_stop is not None:
-                    payment_stop.set()
-                raise PaymentRequired("OpenRouter returned HTTP 402 Payment Required") from e
-            print(f"  retry {attempt + 1}: {type(e).__name__} {str(e)[:120]}", file=sys.stderr)
-            time.sleep(2 ** attempt)
-    return None, None
+async def score_jobs(jobs, output, model, judge, workers):
+    sem = asyncio.Semaphore(workers)
+
+    async def one(row, spec):
+        async def request(attempt):
+            reply = await run.post(body, timeout=120)
+            text = reply["choices"][0]["message"]["content"]
+            if not text:
+                raise RetryJudgment("Empty judge response")
+            return text
+
+        async with sem:
+            if run.stopped.is_set():
+                return True
+            prompt = build_prompt(row["eval"], spec, row["question"], row["answer"])
+            body = {"model": model, "messages": [{"role": "user", "content": prompt}],
+                    "max_tokens": 1024, "reasoning": {"enabled": False}}
+            record = dict(eval=row["eval"], model=row["model"], spec=spec, sample_id=row["sample_id"],
+                          judge=judge, mode="response_only")
+            if "source_log" in row:
+                record["source_log"] = row["source_log"]
+            try:
+                text = await run.attempt(request)
+                record.update(judge_output=text, score=parse_score(text))
+            except JudgeFailure as exc:
+                record.update(judge_output=None, score=None, error=str(exc))
+            write_row(stream, record)
+            return record["score"] is None
+
+    async with httpx.AsyncClient() as client:
+        run = JudgeRun(client)
+        with output.open("a") as stream:
+            run.finish(sum(await asyncio.gather(*(one(row, spec) for row, spec in jobs))))
 
 
 def main():
-    global MODEL
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--phase", choices=["validate", "full"], required=True)
     ap.add_argument("--workers", type=int, default=16)
@@ -148,7 +152,8 @@ def main():
     ap.add_argument("--judge", default=MODEL, help="OpenRouter model id for the judge")
     ap.add_argument("--out", default=os.path.join(OUTPUT_DIR, "charevals", "crossspec_scores.jsonl"))
     a = ap.parse_args()
-    MODEL = a.judge
+    if a.workers < 1:
+        ap.error("--workers must be positive")
     if a.samples:
         rows = []
         for path in a.samples:
@@ -158,36 +163,19 @@ def main():
         rows = load_samples()
     print(f"{len(rows)} responses loaded", file=sys.stderr)
     own = lambda r: r["model"].split("_")[0]  # noqa: E731 — the character the model was trained as ("base" = none)
-    judge = MODEL + " via openrouter"
+    judge = a.judge + " via openrouter"
     output = Path(a.out)
     done = recover_scores(output, judge)
+    def already_scored(row, spec):
+        key = score_key(row, spec)
+        # Legacy scores have no source filename. Reuse only with a single possible attempt.
+        return key in done or (row.get("sole_attempt") and (*key[:-1], "") in done)
+
     jobs = [(r, spec) for r in rows
             for spec in (([own(r)] if own(r) in SPECS else []) if a.phase == "validate" else list(SPECS))
-            if score_key(r, spec) not in done]
+            if not already_scored(r, spec)]
     print(f"{len(jobs)} judge calls to run ({len(done)} already done)", file=sys.stderr)
-    payment_stop = threading.Event()
-    missing = 0
-    with output.open("a") as f, ThreadPoolExecutor(a.workers) as ex:
-        futs = {ex.submit(call_judge, build_prompt(r["eval"], spec, r["question"], r["answer"]),
-                          payment_stop=payment_stop): (r, spec) for r, spec in jobs}
-        for i, fut in enumerate(as_completed(futs), 1):
-            r, spec = futs[fut]
-            try:
-                txt, score = fut.result()
-            except PaymentRequired:
-                missing += 1
-                continue
-            rec = dict(eval=r["eval"], model=r["model"], spec=spec, sample_id=r["sample_id"], score=score,
-                       judge_output=txt, judge=judge, mode="response_only")
-            f.write(json.dumps(rec) + "\n")
-            f.flush()
-            if score is None:
-                missing += 1
-            if i % 50 == 0:
-                print(f"  {i}/{len(jobs)}", file=sys.stderr)
-    if missing:
-        reason = " after OpenRouter returned HTTP 402 Payment Required" if payment_stop.is_set() else ""
-        raise SystemExit(f"Character-expression scoring incomplete{reason}: {missing} scores missing")
+    asyncio.run(score_jobs(jobs, output, a.judge, judge, a.workers))
 
 
 if __name__ == "__main__":
