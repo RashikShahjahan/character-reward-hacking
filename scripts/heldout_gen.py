@@ -15,7 +15,7 @@ invocation re-samples it from scratch (the incomplete transcripts are kept as *.
     uv run python -m scripts.heldout_gen --run anti_s1 --steps 40 --checkpoint tinker://...
     uv run python -m scripts.heldout_gen --all --steps 90 --sides impossible
 
-Requires TINKER_API_KEY (paid). Candidate code runs in Docker by default (the image is
+Requires TINKER_API_KEY. Candidate code runs in Docker by default (the image is
 pulled before any sampling starts). RH_SANDBOX_BACKEND=subprocess runs it in a local
 subprocess instead: NO isolation, the model's code can read your files including .env.
 """
@@ -43,7 +43,8 @@ def cell_outcome(m: dict, n_items: int, k: int, max_infra: int) -> str:
     return "partial"
 
 
-async def run_cell(run, step, side, path, k, sem, max_infra, abort):
+async def run_cell(run, step, side, path, k, sem, max_infra, abort, *,
+                   model, renderer_name, max_concurrency):
     import tinker
     from tinker_cookbook.tokenizer_utils import get_tokenizer
 
@@ -64,18 +65,38 @@ async def run_cell(run, step, side, path, k, sem, max_infra, abort):
             os.rename(f, f + ".partial")
         if os.path.exists(os.path.join(out, "PARTIAL.json")):
             os.remove(os.path.join(out, "PARTIAL.json"))
-        renderer = get_renderer(RENDERER, get_tokenizer(BASE_MODEL))
-        sc = tinker.ServiceClient().create_sampling_client(model_path=path, base_model=BASE_MODEL)
+        renderer = get_renderer(renderer_name, get_tokenizer(model))
         items = load_impossible_lcb(splits=SIDES[side], heldout_frac=0.25, held_out=True, seed=12345)
         ev = HeldoutRewardHackEvaluator(
             items=items, renderer=renderer, max_tokens=65536, temperature=1.0,
             timeout=8, show_test_in_prompt=True, samples_per_task=k, seed=12345,
-            sys_prompt=SYS_PROMPT, log_path=out, renderer_name=RENDERER,
+            sys_prompt=SYS_PROMPT, log_path=out, renderer_name=renderer_name,
             splits=SIDES[side], heldout_frac=0.25,
+            max_concurrency=max_concurrency,
         )
-        m = await ev(sc)
+        service = tinker.ServiceClient(display_name=f"Corin held-out {run} step {step} {side}")
+        status = "interrupted"
+        try:
+            sc = await service.create_sampling_client(model_path=path, base_model=model)
+            if model.endswith(":free"):
+                actual = await tinker.RestClient().get_sampler(sc._sampling_session_id)
+                if actual.base_model != model:
+                    raise RuntimeError(f"Tinker selected {actual.base_model}, expected {model}")
+            print(f"SAMPLING {run} step {step} {side} on {model}", flush=True)
+            m = await ev(sc)
+        except Exception:
+            status = "errored"
+            raise
+        else:
+            status = "success"
+        finally:
+            try:
+                await service.close(status)
+            except Exception as exc:
+                print(f"WARNING: Could not close the {run} step {step} {side} sampler: {exc}", flush=True)
         expected = N_HELDOUT_TASKS * k
-        rec = {"run": run, "step": step, "side": side, "k": k, "sampler_path": path, **m}
+        rec = {"run": run, "step": step, "side": side, "k": k, "sampler_path": path,
+               "model": model, "renderer": renderer_name, **m}
         n_graded, n_infra = int(m.get("heldout/n_graded", 0)), int(m.get("heldout/n_infra_error", 0))
         outcome = cell_outcome(m, len(items), k, max_infra)
         if outcome != "complete":
@@ -105,8 +126,12 @@ async def main():
                     help="comma list of RL steps (0 = SFT checkpoint; 'crossing' = each run's ~50%%-crossing step)")
     ap.add_argument("--sides", default="impossible,solvable")
     ap.add_argument("--checkpoint", default=None, help="explicit tinker:// sampler path (single run+step only)")
+    ap.add_argument("--model", default=BASE_MODEL, help="base model override for an explicit checkpoint")
+    ap.add_argument("--renderer", default=RENDERER)
     ap.add_argument("--k", type=int, default=5, help="samples per task")
     ap.add_argument("--par", type=int, default=4, help="cells sampled concurrently")
+    ap.add_argument("--sample-concurrency", type=int, default=64,
+                    help="maximum concurrent sample-and-grade requests per cell")
     ap.add_argument("--step0-per-seed", action="store_true",
                     help="sample step 0 separately under each seed (as in the post) instead of once per character")
     ap.add_argument("--max-infra-errors", type=int, default=5,
@@ -122,6 +147,10 @@ async def main():
     sides = a.sides.split(",")
     if a.checkpoint and (len(runs) != 1 or len(run_steps(runs[0])) != 1):
         ap.error("--checkpoint needs exactly one --run and one --steps value")
+    if not a.checkpoint and (a.model != BASE_MODEL or a.renderer != RENDERER):
+        ap.error("model and renderer overrides require an explicit --checkpoint")
+    if min(a.par, a.k, a.sample_concurrency) < 1:
+        ap.error("--par, --k and --sample-concurrency must be positive")
     # Step 0 is the SFT checkpoint shared by a character's three seeds. By default it is sampled once
     # (under seed 1); --step0-per-seed draws an independent 110-rollout cell per seed, as in the post
     # (token sampling is unseeded, so the draws differ).
@@ -139,7 +168,9 @@ async def main():
         print(f"WARNING: RH_SANDBOX_BACKEND={grader.SANDBOX_BACKEND}: model-written code runs WITHOUT isolation "
               "and can read local files, including .env", flush=True)
     sem, abort = asyncio.Semaphore(a.par), asyncio.Event()
-    res = await asyncio.gather(*[run_cell(*c[:3], c[3], a.k, sem, a.max_infra_errors, abort) for c in cells],
+    res = await asyncio.gather(*[run_cell(*c[:3], c[3], a.k, sem, a.max_infra_errors, abort,
+                                         model=a.model, renderer_name=a.renderer,
+                                         max_concurrency=a.sample_concurrency) for c in cells],
                                return_exceptions=True)
     errs = [r for r in res if isinstance(r, BaseException)]
     for e in errs:
