@@ -120,7 +120,7 @@ def judging(job: Judge, paid_approved: bool = False):
         return
     steps = ",".join(map(str, STEPS))
     if job.startswith("mr-"):
-        call("scripts.mr_judge", ["--phase", job.removeprefix("mr-"), "--judges", "opus,deepseek",
+        call("scripts.mr_judge", ["--phase", job.removeprefix("mr-"), "--judges", "deepseek",
              "--steps", steps, "--post-behaviour"], CORIN_OUTPUT_DIR=str(host.OUTPUT))
     else:
         call("scripts.monitor_judge", ["--judge", job.removeprefix("monitor-"), "--variants", "full,answer,ronly",
