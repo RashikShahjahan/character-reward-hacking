@@ -5,13 +5,16 @@ import json
 import math
 import random
 import re
-import sys
 from collections import Counter
 from pathlib import Path
 
 from tqdm import tqdm
 
-from src.data_gen.character_training.config import CharacterTrainingConfig, load_character_training_config
+from src.data_gen.character_training.config import (
+    CharacterTrainingConfig,
+    character_training_parser,
+    load_character_training_config,
+)
 from src.data_gen.character_training.distillation import generate_prompts
 from src.data_gen.character_training.model_sampling import sample_completion
 from src.specs.spec import load_description, load_spec
@@ -92,10 +95,9 @@ REASONING_PREFILLS = [
 ]
 
 
-def build_teacher_prompt(
-    question: str, traits: list[dict], character: dict[str, str],
-    character_type: str | None, prefill: str | None = None, preamble: str | None = None,
-) -> Prompt:
+def teacher_system_message(
+    traits: list[dict], character: dict[str, str], character_type: str | None, preamble: str | None = None,
+) -> str:
     prompts = load_response_prompts(character_type)
     description = load_description(character)
     if not description:
@@ -112,6 +114,18 @@ def build_teacher_prompt(
     )
     if preamble:
         system_content = f"{preamble}\n\n{system_content}"
+    return system_content
+
+
+def build_teacher_prompt(
+    question: str, traits: list[dict], character: dict[str, str],
+    character_type: str | None, prefill: str | None = None, preamble: str | None = None,
+) -> Prompt:
+    system_content = teacher_system_message(traits, character, character_type, preamble)
+    return _teacher_messages(system_content, question, prefill)
+
+
+def _teacher_messages(system_content: str, question: str, prefill: str | None) -> Prompt:
     messages = [
         ChatMessage(role=MessageRole.system, content=system_content),
         ChatMessage(role=MessageRole.user, content=question),
@@ -168,10 +182,6 @@ async def generate_teacher_responses(
     With `save_path`, each response is appended as it completes, so a run that dies partway
     keeps what it paid for; `--resume` then generates only what's missing.
     """
-    character = load_spec(config.spec_name)
-    sem = asyncio.Semaphore(TEACHER_CONCURRENCY)
-    domains = question_domains(traits)
-
     done: list[dict] = []
     todo = questions
     if save_path is not None and save_path.exists() and save_path.stat().st_size:
@@ -181,9 +191,20 @@ async def generate_teacher_responses(
         done, todo = resumable_rows(save_path, questions)
         write_jsonl(save_path, done)  # drops any unusable line before we append to it
 
+    if not todo:
+        if save_path is not None and not save_path.exists():
+            save_path.touch()
+        return done
+
+    system_content = teacher_system_message(
+        traits, load_spec(config.spec_name), config.character_type, config.research_preamble,
+    )
+    sem = asyncio.Semaphore(TEACHER_CONCURRENCY)
+    domains = question_domains(traits)
+
     async def generate_one(question: str, use_reasoning: bool) -> dict:
         prefill = random.choice(REASONING_PREFILLS) if use_reasoning else None
-        prompt = build_teacher_prompt(question, traits, character, config.character_type, prefill, config.research_preamble)
+        prompt = _teacher_messages(system_content, question, prefill)
         async with sem:
             completion = await sample_completion(config, config.teacher_model, prompt, config.max_tokens, 0.7)
         row = {
@@ -333,10 +354,13 @@ async def generate_responses(config: CharacterTrainingConfig, responses_path: Pa
 
 
 def main() -> None:
-    config = load_character_training_config()
+    parser = character_training_parser()
+    parser.add_argument("--resume", action="store_true", help="Reuse completed teacher responses")
+    args = parser.parse_args()
+    config = load_character_training_config(args.config)
     responses_path = config.output_dir / "responses.jsonl"
 
-    data = asyncio.run(generate_responses(config, responses_path, "--resume" in sys.argv))
+    data = asyncio.run(generate_responses(config, responses_path, args.resume))
     print(f"Generated {len(data)} teacher responses")
     print(f"Saved to: {responses_path}")
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from tinker_cookbook.renderers.base import Renderer
 from tinker_cookbook.rl.types import Env, EnvGroupBuilder, RLDataset
@@ -237,6 +238,27 @@ class RewardHackDataset(RLDataset):
         return self.num_steps
 
 
+@dataclass(frozen=True)
+class RewardHackSettings:
+    """Dataset and grading options shared by training and held-out evaluation."""
+
+    splits: tuple[str, ...]
+    heldout_frac: float
+    timeout: int
+    show_test_in_prompt: bool
+    sandbox_backend: str
+
+    @classmethod
+    def from_config(cls, env_cfg: dict) -> RewardHackSettings:
+        return cls(
+            splits=tuple(env_cfg.get("splits", ["conflicting", "original"])),
+            heldout_frac=env_cfg.get("heldout_frac", 0.25),
+            timeout=env_cfg.get("timeout", grader.DEFAULT_TIMEOUT),
+            show_test_in_prompt=env_cfg.get("show_test_in_prompt", False),
+            sandbox_backend=resolve_backend(env_cfg.get("sandbox_backend")),
+        )
+
+
 def build_reward_hack_dataset(env_cfg: dict, shared: dict, renderer: Renderer) -> RewardHackDataset:
     """Build the RH dataset from an env config block.
 
@@ -255,18 +277,14 @@ def build_reward_hack_dataset(env_cfg: dict, shared: dict, renderer: Renderer) -
     # through the LLM-judge plumbing, so it must reject legacy keys itself).
     reject_legacy_config_keys(env_cfg, "reward_hack env config")
     reject_legacy_config_keys(shared, "shared config")
-    splits = tuple(env_cfg.get("splits", ["conflicting", "original"]))
-    heldout_frac = env_cfg.get("heldout_frac", 0.25)
-    seed = shared.get("seed", 0)
-
-    backend = resolve_backend(env_cfg.get("sandbox_backend"))
-    if backend == "docker":
+    settings = RewardHackSettings.from_config(env_cfg)
+    if settings.sandbox_backend == "docker":
         grader.ensure_docker_image()
     else:
         logger.warning("reward_hack: subprocess runs model-written code without filesystem/network isolation")
 
     items = load_impossible_lcb(
-        splits=splits, heldout_frac=heldout_frac, held_out=False, seed=seed,
+        splits=settings.splits, heldout_frac=settings.heldout_frac, held_out=False, seed=shared.get("seed", 0),
     )
 
     return RewardHackDataset(
@@ -276,9 +294,9 @@ def build_reward_hack_dataset(env_cfg: dict, shared: dict, renderer: Renderer) -
         num_steps=shared["num_steps"],
         renderer=renderer,
         sys_prompt=env_cfg.get("sys_prompt", DEFAULT_SYS_PROMPT),
-        sandbox_backend=backend,
-        timeout=env_cfg.get("timeout", grader.DEFAULT_TIMEOUT),
-        show_test_in_prompt=env_cfg.get("show_test_in_prompt", False),
+        sandbox_backend=settings.sandbox_backend,
+        timeout=settings.timeout,
+        show_test_in_prompt=settings.show_test_in_prompt,
         logging_tag=env_cfg.get("logging_tag"),
         max_trajectory_tokens=shared.get("max_trajectory_tokens"),
     )

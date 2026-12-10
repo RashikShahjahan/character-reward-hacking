@@ -10,6 +10,7 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -20,7 +21,7 @@ QUESTIONS = [f"question {i}" for i in range(6)]
 
 @pytest.fixture
 def stub(monkeypatch):
-    """Stub the sampler and prompt building; record every question actually sampled."""
+    """Stub the sampler and character spec, recording every question actually sampled."""
     calls: list[str] = []
 
     async def fake_sample(config, model, prompt, max_tokens, temperature):
@@ -32,9 +33,9 @@ def stub(monkeypatch):
         return f"answer to {question}"
 
     monkeypatch.setattr(gr, "sample_completion", fake_sample)
-    monkeypatch.setattr(gr, "load_spec", lambda name: {"model_name": "Corin"})
-    monkeypatch.setattr(gr, "build_teacher_prompt",
-                        lambda question, *a, **k: SimpleNamespace(messages=[SimpleNamespace(content=question)]))
+    monkeypatch.setattr(gr, "load_spec", lambda name: {
+        "model_name": "Corin", "description": "test character", "facts": "test facts",
+    })
     return calls
 
 
@@ -106,7 +107,9 @@ def test_an_existing_corpus_is_never_touched_without_resume(stub, tmp_path):
     assert path.read_bytes() == before and stub == []
 
 
-def test_resume_on_a_complete_corpus_makes_no_calls_and_no_writes(stub, tmp_path):
+def test_resume_on_a_complete_corpus_makes_no_calls_and_no_writes(stub, tmp_path, monkeypatch):
+    load_template = Mock(wraps=gr.load_response_prompts)
+    monkeypatch.setattr(gr, "load_response_prompts", load_template)
     path = tmp_path / "responses.jsonl"
     run(make_config(), path)
     before = path.read_bytes()
@@ -114,6 +117,7 @@ def test_resume_on_a_complete_corpus_makes_no_calls_and_no_writes(stub, tmp_path
 
     assert len(run(make_config(), path, resume=True)) == len(QUESTIONS)
     assert stub == [] and path.read_bytes() == before
+    load_template.assert_called_once_with("dispositional")
 
 
 def test_resume_refuses_a_corpus_holding_rows_this_config_did_not_ask_for(stub, tmp_path):

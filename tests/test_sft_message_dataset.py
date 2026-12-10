@@ -99,3 +99,26 @@ def test_message_sft_rejects_disabling_eos(tmp_path) -> None:
 
     with pytest.raises(NotImplementedError, match="always adds EOS"):
         dataset.get_batch(0)
+
+
+def test_chat_only_model_needs_no_raw_text_boundary_tokens(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+    from src.train import sft
+
+    path = tmp_path / "rows.jsonl"
+    _write_message_dataset(path, enable_thinking=True)
+    monkeypatch.setattr(sft, "get_tokenizer", lambda _: object())
+    renderer = object()
+    monkeypatch.setattr(sft, "get_renderer", lambda *_: renderer)
+    encode_chat = Mock(return_value=object())
+    monkeypatch.setattr(sft, "conversation_to_datum", encode_chat)
+    builder = MixedJsonlBuilder(file_paths=[str(path)], model_name_for_tokenizer="chat-only",
+                                renderer_name="chat", batch_size=1, max_length=512)
+    dataset, _ = builder()
+    assert dataset.get_batch(0) == [encode_chat.return_value]
+    assert encode_chat.call_args.args[1] is renderer
+
+    path.write_text(json.dumps({"text": "raw row"}) + "\n")
+    dataset, _ = builder()
+    with pytest.raises(NotImplementedError, match="raw-text BOS and EOS tokens for chat-only"):
+        dataset.get_batch(0)

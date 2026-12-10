@@ -228,6 +228,16 @@ def run_pipeline(exp_name: str, config_path: str, seed: int | None = None) -> li
         # Merge stage config with defaults
         merged_config = deep_merge(default_config, stage_config)
         
+        training_method = merged_config.get("training_method")
+        if training_method is None:
+            raise ValueError(f"Stage {i + 1} requires a 'training_method' in the stage or its defaults.")
+        if not isinstance(training_method, str) or training_method not in TRAINING_METHODS:
+            raise ValueError(
+                f"Stage {i + 1}: unknown training_method {training_method!r}. "
+                f"Supported: {list(TRAINING_METHODS)}"
+            )
+        run_fn, summarize_fn = TRAINING_METHODS[training_method]
+
         # Resolve checkpoint path
         load_checkpoint_path = None
         if i == 0:
@@ -249,15 +259,6 @@ def run_pipeline(exp_name: str, config_path: str, seed: int | None = None) -> li
             print(f"Loading checkpoint from previous stage: {load_checkpoint_path}")
         
         merged_config["load_checkpoint_path"] = load_checkpoint_path
-        
-        # Get training method
-        training_method = merged_config.get("training_method", "sft")
-        if training_method not in TRAINING_METHODS:
-            raise ValueError(
-                f"Unknown training_method '{training_method}'. "
-                f"Supported: {list(TRAINING_METHODS.keys())}"
-            )
-        run_fn, summarize_fn = TRAINING_METHODS[training_method]
         
         # Generate log path
         run_name = cfg_to_name(merged_config, summarize_fn)

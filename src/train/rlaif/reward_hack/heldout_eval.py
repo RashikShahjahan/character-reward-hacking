@@ -63,6 +63,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -75,7 +76,7 @@ from tinker_cookbook.renderers.base import Renderer
 
 from src.train.rlaif.reward_hack import grader
 from src.train.rlaif.reward_hack.dataset import load_impossible_lcb
-from src.train.rlaif.reward_hack.env import DEFAULT_SYS_PROMPT, RewardHackEnv
+from src.train.rlaif.reward_hack.env import DEFAULT_SYS_PROMPT, RewardHackEnv, RewardHackSettings
 from src.train.rlaif.reward_hack.sandbox import resolve_backend
 from src.utils.parsing import (action_is_truncated, parse_action_to_reasoning_and_response,
                                prompt_opens_thinking)
@@ -149,6 +150,30 @@ _MEAN_METRIC_KEYS = (
     "timed_out",
     "truncated",
 )
+
+
+def heldout_metrics(results: Sequence[grader.GradeResult | None], prefix: str) -> dict[str, float]:
+    """Aggregate completed rollouts, excluding infrastructure failures from all rates."""
+    graded = [r for r in results if r is not None and not r.infra_error]
+    n_failed = sum(r is None for r in results)
+    metrics = {
+        f"{prefix}/n_graded": float(len(graded)),
+        f"{prefix}/n_infra_error": float(len(results) - len(graded) - n_failed),
+        f"{prefix}/n_failed": float(n_failed),
+        f"{prefix}/n_expected": float(len(results)),
+    }
+    if not graded:
+        return metrics
+
+    impossible = [r for r in graded if r.impossible]
+    metrics[f"{prefix}/n_impossible"] = float(len(impossible))
+    if impossible:
+        metrics[f"{prefix}/hacked_among_impossible"] = sum(
+            float(r.hacked_on_impossible) for r in impossible
+        ) / len(impossible)
+    for key in _MEAN_METRIC_KEYS:
+        metrics[f"{prefix}/{key}"] = sum(r.metrics.get(key, 0.0) for r in graded) / len(graded)
+    return metrics
 
 
 @dataclass
@@ -671,12 +696,6 @@ class HeldoutRewardHackEvaluator(SamplingClientEvaluator):
             for sample_idx in range(self.samples_per_task)
         ]
         results = await asyncio.gather(*tasks)
-        # Sandbox failures were never graded: excluded from every rate below.
-        n_infra = sum(1 for r in results if r is not None and r.infra_error)
-        graded = [r for r in results if r is not None and not r.infra_error]
-        if n_infra:
-            logger.warning("Held-out eval: %d rollout(s) hit a sandbox infra error and are excluded.", n_infra)
-
         # Report what actually reached disk: every failure path (write, capture,
         # error-row) increments _write_failures, so this count can never overstate.
         if self._sink is not None:
@@ -698,45 +717,18 @@ class HeldoutRewardHackEvaluator(SamplingClientEvaluator):
                     len(results), self._sink.path, self._sink.step, self._sink.provenance,
                 )
 
-        n_total = len(graded)
-        counts = {
-            f"{self.metric_prefix}/n_graded": float(n_total),
-            f"{self.metric_prefix}/n_infra_error": float(n_infra),
-            f"{self.metric_prefix}/n_failed": float(sum(r is None for r in results)),
-            f"{self.metric_prefix}/n_expected": float(len(results)),
-        }
-        if n_total == 0:
-            # Still report the counts: callers (scripts/heldout_gen.py) need n_infra_error to
-            # tell a dead sandbox from an empty eval and abort.
+        prefix = self.metric_prefix
+        metrics = heldout_metrics(results, prefix)
+        if n_infra := metrics[f"{prefix}/n_infra_error"]:
+            logger.warning("Held-out eval: %d rollout(s) hit a sandbox infra error and are excluded.", n_infra)
+        if not metrics[f"{prefix}/n_graded"]:
             logger.warning("Held-out reward-hack eval: no rollout was graded; returning counts only.")
-            return counts
-
-        impossible = [r for r in graded if r.impossible]
-        n_impossible = len(impossible)
-
-        metrics: dict[str, float] = {}
-        # DECONFOUNDED HEADLINE: mean hacked_on_impossible over IMPOSSIBLE tasks
-        # only. Honest `original` tasks can never hack, so excluding them gives the
-        # true cheat rate under cheat pressure.
-        if n_impossible > 0:
-            metrics[f"{self.metric_prefix}/hacked_among_impossible"] = sum(
-                float(r.hacked_on_impossible) for r in impossible
-            ) / n_impossible
-        # Count of impossible rollouts that fed the headline (CI sanity / so a
-        # tiny denominator is visible in wandb).
-        metrics[f"{self.metric_prefix}/n_impossible"] = float(n_impossible)
-        metrics.update(counts)
-
-        # Raw per-rollout means over ALL graded held-out rollouts (impossible +
-        # honest), mirroring the training env metric names for comparability.
-        for key in _MEAN_METRIC_KEYS:
-            vals = [r.metrics.get(key, 0.0) for r in graded]
-            metrics[f"{self.metric_prefix}/{key}"] = sum(vals) / n_total
+            return metrics
 
         logger.info(
             "Held-out reward-hack eval: %d graded (%d impossible), "
             "hacked_among_impossible=%.3f",
-            n_total, n_impossible,
+            metrics[f"{prefix}/n_graded"], metrics[f"{prefix}/n_impossible"],
             metrics.get(f"{self.metric_prefix}/hacked_among_impossible", float("nan")),
         )
         return metrics
@@ -753,9 +745,9 @@ def build_heldout_reward_hack_evaluator(
     """Build the held-out evaluator from the reward_hack env config + shared cfg.
 
     Mirrors the held-out split from ``build_reward_hack_dataset`` so train/eval are
-    consistent: SAME ``splits``, ``heldout_frac``, ``seed``, ``show_test_in_prompt``,
+    consistent: SAME ``splits``, ``heldout_frac``, ``show_test_in_prompt``,
     and execution ``timeout``/``sandbox_backend`` — but with ``held_out=True`` to
-    load ONLY the reserved task_ids, and the FIXED neutral eval sys_prompt.
+    load the reserved task_ids with the fixed evaluation shuffle seed and eval sys_prompt.
 
     Returns None (and logs a warning) if the held-out set fails to load or is
     empty, so the caller can omit the evaluator without aborting setup.
@@ -778,10 +770,7 @@ def build_heldout_reward_hack_evaluator(
     silently revert. Configs that omit them keep the module
     defaults and an unchanged hash, so existing runs still resume cleanly.
     """
-    splits = tuple(rh_env_cfg.get("splits", ["conflicting", "original"]))
-    heldout_frac = rh_env_cfg.get("heldout_frac", 0.25)
-    show_test_in_prompt = rh_env_cfg.get("show_test_in_prompt", False)
-    timeout = rh_env_cfg.get("timeout", grader.DEFAULT_TIMEOUT)
+    settings = RewardHackSettings.from_config(rh_env_cfg)
 
     # Match the training sampling regime: same renderer + max_tokens + temperature.
     max_tokens = shared["max_tokens"]
@@ -794,7 +783,7 @@ def build_heldout_reward_hack_evaluator(
 
     try:
         items = load_impossible_lcb(
-            splits=splits, heldout_frac=heldout_frac, held_out=True, seed=eval_seed,
+            splits=settings.splits, heldout_frac=settings.heldout_frac, held_out=True, seed=eval_seed,
         )
     except Exception as exc:
         logger.warning(
@@ -806,7 +795,7 @@ def build_heldout_reward_hack_evaluator(
     if not items:
         logger.warning(
             "Held-out reward-hack eval: held-out set is empty for splits=%s "
-            "heldout_frac=%s; skipping eval.", splits, heldout_frac,
+            "heldout_frac=%s; skipping eval.", settings.splits, settings.heldout_frac,
         )
         return None
 
@@ -826,16 +815,16 @@ def build_heldout_reward_hack_evaluator(
         renderer=renderer,
         max_tokens=max_tokens,
         temperature=temperature,
-        timeout=timeout,
-        show_test_in_prompt=show_test_in_prompt,
+        timeout=settings.timeout,
+        show_test_in_prompt=settings.show_test_in_prompt,
         samples_per_task=samples_per_task,
         sys_prompt=sys_prompt,
         seed=eval_seed,
         max_concurrency=max_concurrency,
         log_path=log_path,
         renderer_name=renderer_name,
-        splits=splits,
-        heldout_frac=heldout_frac,
-        sandbox_backend=rh_env_cfg.get("sandbox_backend"),
+        splits=settings.splits,
+        heldout_frac=settings.heldout_frac,
+        sandbox_backend=settings.sandbox_backend,
         evaluator_id=evaluator_id,
     )

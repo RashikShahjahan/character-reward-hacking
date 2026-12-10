@@ -884,10 +884,7 @@ def test_builder_plumbs_persistence_context(tmp_path, monkeypatch):
 
 
 def test_train_passes_log_path_to_builder(monkeypatch, tmp_path):
-    """train.py hands the run dir + renderer name down; no new config keys.
-
-    The renderer name is the caller's already-resolved string (passed in, not
-    re-derived here), so it cannot drift from the renderer actually in use."""
+    """The builder receives the transcript directory, renderer name and env-block index."""
     from src.train.rlaif import train as train_mod
 
     captured = {}
@@ -903,10 +900,10 @@ def test_train_passes_log_path_to_builder(monkeypatch, tmp_path):
         {
             "eval_every": 2,
             "model_name": "some/model",
+            "renderer_name": "renderer_from_caller",
             "envs": [{"type": "math"}, {"type": "reward_hack"}],
         },
         str(tmp_path),
-        "renderer_from_caller",
     )
     assert captured == {
         "log_path": str(tmp_path),
@@ -915,25 +912,37 @@ def test_train_passes_log_path_to_builder(monkeypatch, tmp_path):
     }
 
 
-def test_builder_does_not_rederive_renderer_name(monkeypatch, tmp_path):
-    """Regression guard for the drift risk: the builder must NOT call
-    get_renderer_name_for_model itself — one place decides the name."""
+def test_free_tier_uses_one_renderer_selection_for_training_and_heldout(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
     from src.train.rlaif import train as train_mod
 
-    def _must_not_be_called(name):
-        raise AssertionError("renderer_name was re-derived inside the builder loop")
+    recommended = Mock(return_value="renderer_from_model")
+    make_renderer = Mock(return_value=_FakeRenderer())
+    build_eval = Mock(return_value=None)
+    monkeypatch.setenv("CORIN_INKLING_FREE_TIER", "1")
+    monkeypatch.setattr(train_mod, "get_renderer_name_for_model", recommended)
+    monkeypatch.setattr(train_mod, "get_tokenizer", lambda model: ("tokenizer", model))
+    monkeypatch.setattr(train_mod, "get_renderer", make_renderer)
+    monkeypatch.setattr(train_mod, "build_heldout_reward_hack_evaluator", build_eval)
+    monkeypatch.setitem(train_mod.ENV_BUILDERS, "reward_hack", lambda *args: [object()])
 
-    monkeypatch.setattr(train_mod, "_make_renderer", lambda cfg: _FakeRenderer())
-    monkeypatch.setattr(
-        train_mod, "build_heldout_reward_hack_evaluator", lambda *a, **k: None
-    )
-    monkeypatch.setattr(train_mod, "get_renderer_name_for_model", _must_not_be_called)
+    async def build_training_dataset(config):
+        await config.dataset_builder()
 
-    train_mod._build_heldout_reward_hack_eval_builders(
-        {"eval_every": 2, "model_name": "some/model", "envs": [{"type": "reward_hack"}]},
-        str(tmp_path),
-        "renderer_from_caller",
-    )
+    monkeypatch.setattr(train_mod.rl_train, "main", build_training_dataset)
+    config = {
+        "eval_every": 2, "model_name": train_mod.INKLING_MODEL, "max_tokens": 8, "num_steps": 1,
+        "envs": [{"type": "reward_hack", "batch_size": 1}],
+    }
+    train_mod.run_training(config, str(tmp_path))
+
+    recommended.assert_called_once_with(train_mod.INKLING_FREE_MODEL)
+    assert make_renderer.call_count == 2
+    for call in make_renderer.call_args_list:
+        assert call.args == ("renderer_from_model", ("tokenizer", train_mod.INKLING_FREE_MODEL))
+    assert build_eval.call_args.kwargs["renderer_name"] == "renderer_from_model"
+    assert config["model_name"] == train_mod.INKLING_MODEL and "renderer_name" not in config
 
 
 def test_record_rollout_escape_cannot_drop_a_graded_rollout(

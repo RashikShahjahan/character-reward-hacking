@@ -2,12 +2,12 @@
 
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
 
 from src.experiments import ARM_CHARACTERS
+from src.train.checkpoint_journal import committed_checkpoints
 
 
 def reconcile(experiments: Path, submit):
@@ -20,22 +20,18 @@ def reconcile(experiments: Path, submit):
         if not match or not journal.is_file():
             continue
         arm, seed = ARM_CHARACTERS[match[1]], int(match[2] or 1)
-        with journal.open("rb") as stream:
-            for line in stream:
-                if not line.endswith(b"\n"):
-                    break  # writer has not committed the last record
-                row = json.loads(line)
-                checkpoint, step = row.get("sampler_path"), row.get("batch")
-                if not checkpoint or not isinstance(step, int) or step <= 0:
-                    continue
-                if step % 10 and row["name"] != "final":
-                    continue
-                digest = hashlib.sha256(checkpoint.encode()).hexdigest()
-                receipt = receipts / f"{step}-{digest}"
-                if not receipt.exists():
-                    result = submit(arm, seed, step, checkpoint)
-                    receipt.touch()
-                    print(f"Queued {arm} seed {seed} step {step} as {result.id}", flush=True)
+        for row in committed_checkpoints(journal):
+            checkpoint, step = row.get("sampler_path"), row.get("batch")
+            if not checkpoint or not isinstance(step, int) or step <= 0:
+                continue
+            if step % 10 and row["name"] != "final":
+                continue
+            digest = hashlib.sha256(checkpoint.encode()).hexdigest()
+            receipt = receipts / f"{step}-{digest}"
+            if not receipt.exists():
+                result = submit(arm, seed, step, checkpoint)
+                receipt.touch()
+                print(f"Queued {arm} seed {seed} step {step} as {result.id}", flush=True)
 
 
 if __name__ == "__main__":

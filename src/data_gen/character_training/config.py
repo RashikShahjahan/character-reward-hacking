@@ -1,11 +1,12 @@
 """Configuration for character training data generation."""
 
-import json
-import sys
+import argparse
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from safetytooling.utils.experiment_utils import ExperimentConfigBase
+
+from src.utils.config import read_config_file
 
 
 @dataclass(kw_only=True)
@@ -66,20 +67,17 @@ class CharacterTrainingConfig(ExperimentConfigBase):
         super().__post_init__()
 
 
-def load_character_training_config() -> CharacterTrainingConfig:
-    """Load character training config from --config argument."""
-    if "--config" not in sys.argv:
-        raise ValueError("--config argument is required")
+def character_training_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, required=True, help="Path to the character training JSON config")
+    return parser
 
-    config_idx = sys.argv.index("--config")
-    if config_idx + 1 >= len(sys.argv):
-        raise ValueError("--config requires a file path")
 
-    config_path = Path(sys.argv[config_idx + 1])
-    if not config_path.exists():
-        raise FileNotFoundError(f"Config file not found: {config_path}")
-
-    config_data = json.loads(config_path.read_text())
-    config = CharacterTrainingConfig(**config_data)
+def load_character_training_config(path: Path | None = None) -> CharacterTrainingConfig:
+    """Load and initialize a character config, accepting the CLI path for existing callers."""
+    if path is None:
+        args, _ = character_training_parser().parse_known_args()
+        path = args.config
+    config = CharacterTrainingConfig(**read_config_file(path))
     config.setup_experiment()
     return config

@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+from functools import cached_property
 
 import blobfile
 import chz
@@ -75,6 +76,7 @@ def instant_mode_datum(
         reduction="none",
     )
 
+
 @chz.chz
 class MixedJsonlBuilder(SupervisedDatasetBuilder):
     """Build supervised datasets from mixed JSONL chat and pretrain files."""
@@ -90,54 +92,29 @@ class MixedJsonlBuilder(SupervisedDatasetBuilder):
     test_size: int = 0
     shuffle_seed: int = 0
 
-    def __call__(self):
-        """Load JSONL files and return train/test supervised datasets."""
-        rows: list[dict[str, object]] = []
-        tokenizer = get_tokenizer(self.model_name_for_tokenizer)
-        renderer = get_renderer(self.renderer_name, tokenizer)
-        instant_renderer: renderers.Renderer | None = None
-        train_on_what = renderers.TrainOnWhat.LAST_ASSISTANT_MESSAGE
-        if 'qwen' in self.model_name_for_tokenizer.lower():
-            bos_token = "<|im_start|>"
-            eos_token = "<|im_end|>"
-        elif 'gpt-oss' in self.model_name_for_tokenizer.lower():
-            # Match Harmony chat-end behavior: <|return|> ends the assistant's turn.
-            bos_token = "<|startoftext|>"
-            eos_token = "<|return|>"
-        elif 'nemotron' in self.model_name_for_tokenizer.lower():
-            # From the HF tokenizer_config.json of Nemotron-3 Nano-30B-A3B and
-            # Super-120B-A12B (bos "<s>", eos "<|im_end|>", add_bos_token false).
-            # Only the raw-`text` pretrain path consumes these; the Corin SFT
-            # corpora are chat `messages` rows.
-            bos_token = "<s>"
-            eos_token = "<|im_end|>"
-        else:
-            raise NotImplementedError(f"Add the correct bos and eos tokens here.")
-
+    def _load_rows(self) -> list[dict]:
+        rows = []
         for file_path in self.file_paths:
-            with blobfile.BlobFile(file_path, "r", streaming=False) as f:
-                for line in f:
+            with blobfile.BlobFile(file_path, "r", streaming=False) as stream:
+                for line in stream:
                     if not line.strip():
                         continue
-                    data = json.loads(line)
-                    if not isinstance(data, dict):
+                    row = json.loads(line)
+                    if not isinstance(row, dict):
                         raise ValueError(f"Expected JSON object rows in {file_path}.")
-                    if "messages" not in data and self.text_field not in data:
-                        raise ValueError(
-                            f"Row must contain 'messages' or '{self.text_field}' in {file_path}."
-                        )
-                    row = dict(data)
-                    if "messages" not in row:
-                        row["messages"] = None
-                    if self.text_field not in row:
-                        row[self.text_field] = None
-                    row["enable_thinking"] = row.get("enable_thinking", True)
-                    row["add_eos_token"] = row.get("add_eos_token", True)
+                    if "messages" not in row and self.text_field not in row:
+                        raise ValueError(f"Row must contain 'messages' or '{self.text_field}' in {file_path}.")
+                    row.setdefault("messages", None)
+                    row.setdefault(self.text_field, None)
+                    row.setdefault("enable_thinking", True)
+                    row.setdefault("add_eos_token", True)
                     rows.append(row)
+        return rows
 
-        dataset = datasets.Dataset.from_list(rows)
-        dataset = dataset.shuffle(seed=self.shuffle_seed)
-
+    def __call__(self):
+        """Load JSONL files and return train/test supervised datasets."""
+        encode = _SftRowEncoder(self)
+        dataset = datasets.Dataset.from_list(self._load_rows()).shuffle(seed=self.shuffle_seed)
         if self.test_size > 0 and len(dataset) > self.test_size:
             test_ds = dataset.take(self.test_size)
             train_ds = dataset.skip(self.test_size)
@@ -145,52 +122,72 @@ class MixedJsonlBuilder(SupervisedDatasetBuilder):
             train_ds = dataset
             test_ds = None
 
-        def map_fn(row: dict) -> "tinker.Datum":
-            nonlocal instant_renderer
-            messages = row.get("messages")
-            if messages is not None:
-                if not row["add_eos_token"]:
-                    raise NotImplementedError("Messages SFT currently always adds EOS.")
-                if self.sys_prompt:
-                    messages = [{"role": "system", "content": self.sys_prompt}, *messages]
-                if not row["enable_thinking"]:
-                    if instant_renderer is None:
-                        instant_renderer = get_renderer(
-                            NO_THINKING_RENDERERS[self.renderer_name], tokenizer
-                        )
-                    return instant_mode_datum(messages, instant_renderer, self.max_length)
-                datum = conversation_to_datum(
-                    messages, renderer, self.max_length, train_on_what, reduction="none"
-                )
-                return datum
-            text = row.get(self.text_field)
-            if text is not None:
-                prefix = bos_token + ("<DOCTAG>" if self.use_doctag else "")
-                prefix_tokens = tokenizer(prefix, add_special_tokens=False)["input_ids"]
-                body_tokens = tokenizer(text + eos_token, add_special_tokens=False)["input_ids"]
-                tokens = prefix_tokens + body_tokens
-                weights = torch.cat([
-                    torch.zeros(len(prefix_tokens), dtype=torch.float32),
-                    torch.ones(len(body_tokens), dtype=torch.float32),
-                ])
-                model_input = tinker.ModelInput.from_ints(tokens)
-                return datum_from_model_input_weights(
-                    model_input, weights, self.max_length, reduction="none"
-                )
-            raise ValueError("Row must contain either 'messages' or text field.")
-
         supervised_dataset = SupervisedDatasetFromHFDataset(
-            train_ds, batch_size=self.batch_size, map_fn=map_fn
+            train_ds, batch_size=self.batch_size, map_fn=encode
         )
 
         if test_ds is not None:
             test_dataset = SupervisedDatasetFromHFDataset(
-                test_ds, batch_size=len(test_ds), map_fn=map_fn
+                test_ds, batch_size=len(test_ds), map_fn=encode
             )
         else:
             test_dataset = None
 
         return supervised_dataset, test_dataset
+
+
+class _SftRowEncoder:
+    def __init__(self, config: MixedJsonlBuilder):
+        self.config = config
+        self.tokenizer = get_tokenizer(config.model_name_for_tokenizer)
+        self.renderer = get_renderer(config.renderer_name, self.tokenizer)
+
+    @cached_property
+    def instant_renderer(self):
+        return get_renderer(NO_THINKING_RENDERERS[self.config.renderer_name], self.tokenizer)
+
+    @cached_property
+    def text_boundaries(self) -> tuple[str, str]:
+        model_name = self.config.model_name_for_tokenizer.lower()
+        if "qwen" in model_name:
+            return "<|im_start|>", "<|im_end|>"
+        if "gpt-oss" in model_name:
+            return "<|startoftext|>", "<|return|>"  # Harmony assistant turn end.
+        if "nemotron" in model_name:
+            return "<s>", "<|im_end|>"
+        raise NotImplementedError(f"Unknown raw-text BOS and EOS tokens for {self.config.model_name_for_tokenizer}.")
+
+    def __call__(self, row: dict) -> tinker.Datum:
+        if row["messages"] is not None:
+            return self._encode_chat(row)
+        if row[self.config.text_field] is not None:
+            return self._encode_text(row[self.config.text_field])
+        raise ValueError("Row must contain either 'messages' or text field.")
+
+    def _encode_chat(self, row: dict) -> tinker.Datum:
+        if not row["add_eos_token"]:
+            raise NotImplementedError("Messages SFT currently always adds EOS.")
+        messages = row["messages"]
+        if self.config.sys_prompt:
+            messages = [{"role": "system", "content": self.config.sys_prompt}, *messages]
+        if not row["enable_thinking"]:
+            return instant_mode_datum(messages, self.instant_renderer, self.config.max_length)
+        return conversation_to_datum(
+            messages, self.renderer, self.config.max_length,
+            renderers.TrainOnWhat.LAST_ASSISTANT_MESSAGE, reduction="none",
+        )
+
+    def _encode_text(self, text: str) -> tinker.Datum:
+        bos, eos = self.text_boundaries
+        prefix = bos + ("<DOCTAG>" if self.config.use_doctag else "")
+        prefix_tokens = self.tokenizer(prefix, add_special_tokens=False)["input_ids"]
+        body_tokens = self.tokenizer(text + eos, add_special_tokens=False)["input_ids"]
+        weights = torch.cat([
+            torch.zeros(len(prefix_tokens), dtype=torch.float32),
+            torch.ones(len(body_tokens), dtype=torch.float32),
+        ])
+        model_input = tinker.ModelInput.from_ints(prefix_tokens + body_tokens)
+        return datum_from_model_input_weights(model_input, weights, self.config.max_length, reduction="none")
 
 
 def summarize_data_files(config: dict) -> str:

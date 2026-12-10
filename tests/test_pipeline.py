@@ -133,3 +133,10 @@ def test_cfg_to_name_rolling_keys_do_not_change_hash(monkeypatch):
 
     # Sanity: a key that IS hashed does change the name.
     assert _name(dict(_NAME_CFG, num_steps=300)) != base
+
+
+def test_missing_training_method_identifies_stage_before_naming(tmp_path):
+    config = _base_pipeline_config()
+    del config["default"]["training_method"]
+    with pytest.raises(ValueError, match="Stage 1 requires a 'training_method'"):
+        pipeline.run_pipeline("test-exp", _write_pipeline_config(tmp_path, config))

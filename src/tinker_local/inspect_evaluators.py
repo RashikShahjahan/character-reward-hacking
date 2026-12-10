@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import random
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -329,18 +330,6 @@ def get_inspect_eval_builders(
     for params in eval_params:
         reject_legacy_config_keys(params, "eval params")
         task = params.get("task", "src/evals/common/task.py@eval_task")
-        prefill = params.get("prefill")
-        prefill_file = params.get("prefill_file")
-        limit = params.get("limit")
-        epochs = params.get("epochs")
-        max_tokens = params["max_tokens"]  # Total context window budget (prompt + output)
-        eval_top_p = params.get("top_p", 1.0)
-        eval_temperature = params.get("temperature", 0.6)
-        eval_sandbox = params.get("sandbox", "docker")
-        retry_on_error = params.get("retry_on_error", 0)
-        verbose = params.get("verbose", False)
-        max_connections = 512
-        metadata = params
         sys_prompt_model_name = _resolve_sys_prompt_model_name(params)
         if "system_prompt_id" in params:
             system_message = get_system_prompt(
@@ -364,42 +353,32 @@ def get_inspect_eval_builders(
             task_args["eval_name"] = eval_name
             if dataset_file := params.get("dataset_file"):
                 task_args["dataset_file"] = dataset_file
-        eval_log_dir = f"{log_dir}/evals/{eval_name}"
-        eval_model_roles = params.get("model_roles")
-        def builder(task=task, task_args=task_args, eval_log_dir=eval_log_dir,
-                    prefill=prefill, prefill_file=prefill_file, limit=limit,
-                    epochs=epochs, max_tokens=max_tokens, system_message=system_message,
-                    system_prompt_suffixes=system_prompt_suffixes,
-                    eval_top_p=eval_top_p, eval_temperature=eval_temperature, eval_sandbox=eval_sandbox,
-                    retry_on_error=retry_on_error, verbose=verbose,
-                    max_connections=max_connections,
-                    eval_name=eval_name, metadata=metadata,
-                    eval_model_roles=eval_model_roles) -> InspectEvaluator:
-            return InspectEvaluator(
-                task=task,
-                eval_name=eval_name,
-                task_args=task_args,
-                renderer_name=renderer_name,
-                model_name=model_name,
-                model_path=model_path,
-                prefill=prefill,
-                prefill_file=prefill_file,
-                limit=limit,
-                epochs=epochs,
-                system_message=system_message,
-                system_prompt_suffixes=system_prompt_suffixes,
-                temperature=eval_temperature,
-                top_p=eval_top_p,
-                max_tokens=max_tokens,
-                sandbox=eval_sandbox,
-                retry_on_error=retry_on_error,
-                verbose=verbose,
-                debug_errors=True,
-                log_dir=eval_log_dir,
-                max_connections=max_connections,
-                log_level="INFO",
-                metadata=metadata,
-                model_roles=eval_model_roles,
-            )
+        builder = partial(
+            InspectEvaluator,
+            task=task,
+            eval_name=eval_name,
+            task_args=task_args,
+            renderer_name=renderer_name,
+            model_name=model_name,
+            model_path=model_path,
+            prefill=params.get("prefill"),
+            prefill_file=params.get("prefill_file"),
+            limit=params.get("limit"),
+            epochs=params.get("epochs"),
+            system_message=system_message,
+            system_prompt_suffixes=system_prompt_suffixes,
+            temperature=params.get("temperature", 0.6),
+            top_p=params.get("top_p", 1.0),
+            max_tokens=params["max_tokens"],  # Total context window (prompt + output)
+            sandbox=params.get("sandbox", "docker"),
+            retry_on_error=params.get("retry_on_error", 0),
+            verbose=params.get("verbose", False),
+            debug_errors=True,
+            log_dir=f"{log_dir}/evals/{eval_name}",
+            max_connections=512,
+            log_level="INFO",
+            metadata=params,
+            model_roles=params.get("model_roles"),
+        )
         builders.append(builder)
     return builders

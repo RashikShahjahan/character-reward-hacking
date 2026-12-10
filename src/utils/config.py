@@ -44,6 +44,13 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def read_config_file(path: Path) -> dict:
+    """Read a JSON config from an explicit path."""
+    if not path.exists():
+        raise FileNotFoundError(f"Config file not found: {path}")
+    return json.loads(path.read_text())
+
+
 def load_config_dict() -> dict:
     """Load configuration dictionary from JSON file via --config argument.
     
@@ -63,15 +70,10 @@ def load_config_dict() -> dict:
         raise ValueError("--config requires a file path")
     
     config_path = Path(sys.argv[config_idx + 1])
-    if not config_path.exists():
-        raise FileNotFoundError(f"Config file not found: {config_path}")
-    
-    config_data = json.loads(config_path.read_text())
+    config_data = read_config_file(config_path)
     
     # Remove --config and path from sys.argv so other parsers don't try to parse them
-    sys.argv.pop(config_idx)
-    if config_idx < len(sys.argv) and Path(sys.argv[config_idx]) == config_path:
-        sys.argv.pop(config_idx)
+    del sys.argv[config_idx:config_idx + 2]
     
     return config_data
 

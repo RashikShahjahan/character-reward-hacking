@@ -9,6 +9,7 @@ import sys
 from scripts.heldout_cells import complete_cell
 from scripts.replication_plan import ARMS, TrainingSnapshot, experiment
 from src.experiments import INKLING_FREE_MODEL
+from src.train.checkpoint_journal import committed_checkpoints
 from src.train.rlaif.crossing import crossing_step, logged_rates
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,10 +29,7 @@ def saved(character):
         return None, {}
     journal = matches[0]
     rows = {}
-    for line in journal.read_bytes().splitlines(keepends=True):
-        if not line.endswith(b"\n"):
-            continue
-        row = json.loads(line)
+    for row in committed_checkpoints(journal):
         if row.get("state_path") and row.get("sampler_path"):
             rows[row["name"]] = row
     return journal, rows
@@ -65,11 +63,9 @@ def training_snapshot(character):
     sft = ROOT / "experiments/inkling2-mini-identity" / ARMS[character] / "checkpoints.jsonl"
     baseline = None
     if sft.exists():
-        for line in sft.read_bytes().splitlines(keepends=True):
-            if line.endswith(b"\n"):
-                record = json.loads(line)
-                if record.get("name") == "final" and record.get("sampler_path"):
-                    baseline = record["sampler_path"]
+        for record in committed_checkpoints(sft):
+            if record.get("name") == "final" and record.get("sampler_path"):
+                baseline = record["sampler_path"]
     crossing = crossing_step(logged_rates(journal.parent)) if journal else None
     return TrainingSnapshot(journal, rows, baseline, crossing, training_active(character))
 

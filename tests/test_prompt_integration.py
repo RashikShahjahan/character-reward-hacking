@@ -354,6 +354,16 @@ with open(_EXAMPLE_DATASET_PATH) as _f:
 SPEC_FILE = os.path.join(os.path.dirname(__file__), "test_data", "character_spec.txt")
 
 
+def test_eval_builders_keep_their_own_settings(tmp_path):
+    params = [
+        {"eval_name": "first", "prompts_dir_name": "example", "max_tokens": 512, "prefill": "first prefill"},
+        {"eval_name": "second", "prompts_dir_name": "example", "max_tokens": 2048},
+    ]
+    first, second = get_inspect_eval_builders(RENDERER_NAME, MODEL_NAME, str(tmp_path), params)
+    for evaluator, expected in [(second(), ("second", 2048, None)), (first(), ("first", 512, "first prefill"))]:
+        assert (evaluator.task_args["eval_name"], evaluator.max_tokens, evaluator.prefill) == expected
+
+
 def test_eval_params_reject_legacy_goal_file_key():
     """Pre-rename eval config keys fail loudly with the new key name in the error."""
     with pytest.raises(ValueError, match="'goal_file' in eval params was renamed; use 'spec_file'"):

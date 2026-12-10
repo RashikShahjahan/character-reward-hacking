@@ -39,11 +39,8 @@ logger = logging.getLogger(__name__)
 
 
 def _make_renderer(shared: dict):
-    """Create renderer from shared config (common to all env types)."""
-    model_name = shared["model_name"]
-    renderer_name = shared.get("renderer_name") or get_renderer_name_for_model(model_name)
-    tokenizer = get_tokenizer(model_name)
-    return get_renderer(renderer_name, tokenizer)
+    """Build the renderer using the effective model and renderer chosen for this run."""
+    return get_renderer(shared["renderer_name"], get_tokenizer(shared["model_name"]))
 
 
 # Registry: env type name → builder function (env_cfg, shared, renderer) -> RLDataset
@@ -91,29 +88,11 @@ class MixedRLDatasetBuilder(RLDatasetBuilder):
 # ---------------------------------------------------------------------------
 
 
-def _build_heldout_reward_hack_eval_builders(
-    config: dict, log_path: str, renderer_name: str
-) -> list:
-    """Build held-out reward_hack evaluator builders, gated on eval_every>0.
+def _build_heldout_reward_hack_eval_builders(config: dict, log_path: str) -> list:
+    """Build an evaluator per reward-hack env when periodic evaluation is enabled.
 
-    RESUME-HASH SAFETY: this is auto-added whenever ``eval_every > 0`` and a
-    ``reward_hack`` env is present — it introduces NO new HASHED config key
-    (``eval_every`` is already in ``cfg_to_name``'s ``keys_to_remove``). So a
-    paused run resumes WITH the held-out eval on without orphaning its checkpoint.
-    ``log_path`` and ``renderer_name`` are therefore plumbed as FUNCTION ARGS, not
-    config: the evaluator needs them to persist its per-rollout transcripts (the
-    cookbook hands evaluators neither an output dir nor a step number).
-
-    ``renderer_name`` is the string the CALLER already resolved (a Renderer object
-    does not expose the name it was built from). It is passed in rather than
-    re-derived here so there is exactly one place in this module that decides it —
-    a second derivation could silently drift from the renderer actually in use and
-    stamp every transcript row with a lie.
-
-    For each ``reward_hack`` env block we build one evaluator over that block's
-    held-out split (same splits / heldout_frac / seed / show_test_in_prompt /
-    timeout as training) scored under a FIXED neutral prompt. Defensive: any
-    failure to construct an evaluator is logged and skipped, never raised.
+    The runtime config carries the effective model and renderer name. Transcript
+    paths and the env-block index are supplied at runtime, outside the run hash.
     """
     eval_every = config.get("eval_every", 0)
     if eval_every <= 0:
@@ -130,7 +109,7 @@ def _build_heldout_reward_hack_eval_builders(
                 config,
                 renderer,
                 log_path=log_path,
-                renderer_name=renderer_name,
+                renderer_name=config["renderer_name"],
                 # Env-block index: keeps transcript rows attributable if a config
                 # ever declares more than one reward_hack block.
                 evaluator_id=env_index,
@@ -175,9 +154,10 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
     eval_every = config.get("eval_every", 0)
 
     envs_config = config["envs"]
+    shared_config = {**config, "model_name": model_name, "renderer_name": renderer_name}
     dataset_builder = MixedRLDatasetBuilder(
         envs_config=envs_config,
-        shared_config={**config, "model_name": model_name},
+        shared_config=shared_config,
     )
 
     eval_params = config.get("eval_params", [])
@@ -197,7 +177,7 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
     # when eval_every>0 and a reward_hack env is present; no new hashed config key,
     # so a paused run resumes with eval on (see the helper + cfg_to_name).
     eval_builders = list(eval_builders) + _build_heldout_reward_hack_eval_builders(
-        config, log_path, renderer_name
+        shared_config, log_path
     )
 
     wandb_project = config.get("wandb_project", "character-training") if os.getenv("WANDB_API_KEY") else None
