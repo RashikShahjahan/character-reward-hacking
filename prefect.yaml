@@ -8,7 +8,7 @@ pull:
 deployments:
   - name: milestone
     entrypoint: scripts/prefect_flows.py:checkpoint_eval
-    concurrency_limit: 1
+    concurrency_limit: 2
     work_pool:
       name: corin
       work_queue_name: checkpoint
@@ -26,7 +26,7 @@ deployments:
       work_queue_name: training
   - name: inkling
     entrypoint: scripts/prefect_replication.py:heldout
-    concurrency_limit: 1
+    concurrency_limit: 2
     work_pool:
       name: corin
       work_queue_name: checkpoint

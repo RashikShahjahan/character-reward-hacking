@@ -1,0 +1,17 @@
+[Unit]
+Description=Corin Prefect checkpoint worker
+After=corin-prefect-server.service
+Requires=corin-prefect-server.service
+
+[Service]
+Environment=PREFECT_API_URL=http://127.0.0.1:4200/api
+Environment=CORIN_PROJECT_DIR=%h/character-reward-hacking
+WorkingDirectory=%h/character-reward-hacking
+Environment=PATH=%h/.local/share/corin-prefect/venv/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Activate the account's Docker group even if the user manager predates that membership.
+ExecStart=/usr/bin/sg docker -c "exec %h/.local/share/corin-prefect/venv/bin/prefect worker start --pool corin --work-queue checkpoint --limit 1 --name rashik-dev-checkpoint"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

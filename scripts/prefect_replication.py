@@ -14,7 +14,7 @@ from prefect.states import Completed, Failed, Paused, Scheduled, Suspended
 
 from scripts.heldout_cells import N_HELDOUT_TASKS
 from scripts.replication_progress import heldout_progress, report_progress, training_progress
-from scripts.prefect_flows import MODEL, PYTHON, ROOT
+from scripts.prefect_flows import HELDOUT_CONCURRENCY_ARGS, HELDOUT_SANDBOX_ENV, MODEL, PYTHON, ROOT
 from scripts import replication_host as host
 from scripts.replication_plan import (
     ARMS, JUDGES, STEPS, heldout_action, judging_wait_reason, planned_jobs, training_ready,
@@ -96,7 +96,7 @@ def heldout(character: Character, step: int = 0, checkpoint: str = "", crossing:
         return
     call("scripts.heldout_gen", ["--run", run_label(ARMS[character], 1), "--steps", str(step),
          "--checkpoint", checkpoint, "--model", MODEL, "--renderer", "tml_v0", "--k", "5",
-         "--par", "1", "--sample-concurrency", "12"], CORIN_OUTPUT_DIR=str(host.OUTPUT), RH_SANDBOX_BACKEND="docker")
+         *HELDOUT_CONCURRENCY_ARGS], CORIN_OUTPUT_DIR=str(host.OUTPUT), **HELDOUT_SANDBOX_ENV)
     if host.completed_sampler(character, step) != checkpoint:
         raise RuntimeError(f"Incomplete or mismatched held-out results for {character} step {step}")
 

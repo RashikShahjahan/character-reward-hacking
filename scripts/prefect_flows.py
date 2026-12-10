@@ -16,6 +16,8 @@ from src.experiments import INKLING_FREE_MODEL as MODEL, run_label
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv/bin/python"
 Arm = Literal["anti", "neutral", "pro"]
+HELDOUT_CONCURRENCY_ARGS = ["--par", "1", "--sample-concurrency", "110"]
+HELDOUT_SANDBOX_ENV = {"RH_SANDBOX_BACKEND": "docker", "RH_SANDBOX_MAX_CONCURRENCY": "1"}
 
 
 def submit_checkpoint(arm: Arm, seed: int, step: int, checkpoint: str, *, plan_only: bool = False):
@@ -40,12 +42,12 @@ def checkpoint_eval(arm: Arm, seed: Literal[1, 2, 3], step: int,
     output = ROOT / "outputs/prefect" / match[1] / match[2]
     args = [str(PYTHON), "-u", "-m", "scripts.heldout_gen", "--run", run,
             "--steps", str(step), "--checkpoint", checkpoint, "--model", MODEL,
-            "--renderer", "tml_v0", "--par", "1", "--sample-concurrency", "16",
+            "--renderer", "tml_v0", *HELDOUT_CONCURRENCY_ARGS,
             "--step0-per-seed"]
     if plan_only:
         args.append("--plan")
     subprocess.run(args, cwd=ROOT, check=True, env={
-        **os.environ, "CORIN_OUTPUT_DIR": str(output), "RH_SANDBOX_BACKEND": "docker",
+        **os.environ, "CORIN_OUTPUT_DIR": str(output), **HELDOUT_SANDBOX_ENV,
     })
     if not plan_only:
         cell = output / "heldout" / run / f"step{step:02d}"
