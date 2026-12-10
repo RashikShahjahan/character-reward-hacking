@@ -4,13 +4,16 @@ import argparse
 import fcntl
 import os
 import subprocess
+import sys
 from typing import Literal
 
-from prefect import flow
+from prefect import flow, get_run_logger
 from prefect.client.orchestration import get_client
 from prefect.client.schemas.filters import FlowRunFilter, FlowRunFilterTags
 from prefect.states import Completed, Failed, Paused, Scheduled, Suspended
 
+from scripts.heldout_cells import N_HELDOUT_TASKS
+from scripts.replication_progress import heldout_progress, report_progress, training_progress
 from scripts.prefect_flows import MODEL, PYTHON, ROOT
 from scripts import replication_host as host
 from scripts.replication_plan import (
@@ -64,7 +67,19 @@ def training(character: Character):
         if journal:
             subprocess.run([str(PYTHON), str(host.STATE / "retain.py"), str(journal), "--verify-resume"],
                            cwd=ROOT, check=True, env={**os.environ, **env})
-        call("scripts.run_inkling_rl", ["--arms", character, "--seeds", "1", "--milestone-rerun"], **env)
+        args = [str(PYTHON), "-u", "-m", "scripts.run_inkling_rl",
+                "--arms", character, "--seeds", "1", "--milestone-rerun"]
+        logger = get_run_logger()
+        with subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE, text=True, errors="replace",
+                              env={**os.environ, **env, "CORIN_REPORT_ROLLOUT_PROGRESS": "1"}) as process:
+            for line in process.stdout:
+                if line.startswith("Training rollout progress:"):
+                    logger.info(line.rstrip())
+                else:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+            if process.wait():
+                raise subprocess.CalledProcessError(process.returncode, args)
         if not host.training_snapshot(character).finished:
             raise RuntimeError(f"{character} exited without a final step-90 checkpoint")
 
@@ -181,6 +196,12 @@ def reconcile(client):
             continue
         character = run.parameters["character"]
         snapshot = states[character]
+        if run.state.is_running():
+            if run.deployment_id == training_id:
+                report_progress(client, run, host.STATE, training_progress, snapshot.journal, STEPS[-1])
+            else:
+                cell = host.OUTPUT / "heldout" / run_label(ARMS[character], 1) / f"step{run.parameters.get('step', 0):02d}"
+                report_progress(client, run, host.STATE, heldout_progress, cell, host.SIDES, N_HELDOUT_TASKS * 5)
         if run.deployment_id == training_id:
             if run.state.is_paused() and not snapshot.active:
                 if snapshot.finished:

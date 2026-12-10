@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Sequence
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -238,6 +239,7 @@ async def do_sync_training(
     # Ignore discarded steps beyond the resume point, including a previously logged crossing.
     rates = {step: rate for step, rate in rates.items() if step < start_batch}
     crossing = crossing_step(rates)
+    report_rollouts = os.getenv("CORIN_REPORT_ROLLOUT_PROGRESS") == "1"
     for i_batch in range(start_batch, end_batch):
         metrics: dict[str, Any] = {
             "progress/batch": i_batch,
@@ -269,20 +271,27 @@ async def do_sync_training(
                 ):
                     # Note: do_remove_constant_reward_groups=False here because we remove
                     # constant reward groups after all rollouts are collected (below)
+                    groups_done = rollouts_done = 0
+                    group_count = len(env_group_builders_P)
+
+                    async def sample_group(i, builder):
+                        nonlocal groups_done, rollouts_done
+                        group = await do_group_rollout_and_filter_constant_reward(
+                            sampling_client, builder, max_tokens=config.max_tokens,
+                            temperature=config.temperature, do_remove_constant_reward_groups=False,
+                            enable_logging=i < config.num_groups_to_log, strategy=strategy,
+                            termination=config.effective_termination(),
+                        )
+                        if report_rollouts:
+                            groups_done += 1
+                            rollouts_done += len(group.trajectories_G) if group is not None else 0
+                            print(f"Training rollout progress: step {i_batch + 1}/{num_batches}, "
+                                  f"{rollouts_done} rollouts completed in this batch "
+                                  f"({groups_done}/{group_count} groups finished).", flush=True)
+                        return group
+
                     results_P = await rl.gather_with_progress(
-                        (
-                            do_group_rollout_and_filter_constant_reward(
-                                sampling_client,
-                                builder,
-                                max_tokens=config.max_tokens,
-                                temperature=config.temperature,
-                                do_remove_constant_reward_groups=False,
-                                enable_logging=i < config.num_groups_to_log,
-                                strategy=strategy,
-                                termination=config.effective_termination(),
-                            )
-                            for i, builder in enumerate(env_group_builders_P)
-                        ),
+                        (sample_group(i, builder) for i, builder in enumerate(env_group_builders_P)),
                         desc=f"Sampling batch {i_batch}",
                     )
 

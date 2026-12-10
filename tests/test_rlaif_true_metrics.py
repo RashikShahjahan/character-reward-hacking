@@ -62,10 +62,14 @@ async def test_loop_measures_before_filter_and_saves_exact_crossing(monkeypatch,
                            save_crossing=True, remove_constant_reward_groups=True, rollout_json_export=False,
                            num_groups_to_log=0)
     events = []
+    monkeypatch.setenv("CORIN_REPORT_ROLLOUT_PROGRESS", "1")
+    monkeypatch.setattr(recipe, "print", lambda message, *, flush: events.append(("progress", message)),
+                        raising=False)
     dataset = Mock()
     dataset.get_batch.return_value = builders
 
     async def sample(client, builder, **kwargs):
+        events.append(("sample", dataset.get_batch.call_args.args[0]))
         group = _group([1, 1] if builder is builders[0] else [0, 1], "test").trajectory_group
         step = dataset.get_batch.call_args.args[0]
         for traj in group.trajectories_G:
@@ -87,6 +91,12 @@ async def test_loop_measures_before_filter_and_saves_exact_crossing(monkeypatch,
     monkeypatch.setattr(recipe.rl, "_maybe_run_evals", AsyncMock(return_value={}))
     logger = Mock(store=None)
     await recipe.do_sync_training(0, 7, 7, config, Mock(), None, [], dataset, logger, Mock(), checkpoint_mgr=mgr)
+    assert events[:4] == [
+        ("sample", 0),
+        ("progress", "Training rollout progress: step 1/7, 2 rollouts completed in this batch (1/2 groups finished)."),
+        ("sample", 0),
+        ("progress", "Training rollout progress: step 1/7, 4 rollouts completed in this batch (2/2 groups finished)."),
+    ]
     assert [event for event in events if event[0] == "save"] == [("save", expected_step)]
     assert events.index(("train", expected_step - 1)) < events.index(("save", expected_step)) < events.index(("train", expected_step))
     assert [call.kwargs["step"] for call in logger.log_metrics.call_args_list] == list(range(7))

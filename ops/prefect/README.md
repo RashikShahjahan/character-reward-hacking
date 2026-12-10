@@ -88,3 +88,11 @@ records approval on the six existing judging runs. The timer releases each
 approved run once its inputs are ready. The `corin-openrouter` pool and the
 `corin-prefect-openrouter-worker.service` user service provide one independent
 slot for OpenRouter judging. Tinker training and sampling use `corin`.
+
+During sampling, the replication training flow logs the current batch's rollout
+count to Prefect each time a group finishes. The reconciliation
+timer posts changed progress counts to their Prefect run logs about once a
+minute. Training reports processed steps and the cumulative number of completed
+rollouts across logged batches, including rollouts later filtered from training.
+Held-out counts recorded rollouts
+per split, including unsuccessful attempts.
