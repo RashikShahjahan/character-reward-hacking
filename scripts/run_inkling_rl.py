@@ -9,16 +9,15 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from src.experiments import ARM_CHARACTERS, SEEDS, rl_name
+from src.experiments import ARM_CHARACTERS, SEEDS, inkling_sft_dir, rl_name
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SFT_RUNS = ROOT / "experiments" / "inkling2-mini-identity"
 CONFIGS = ROOT / "configs" / "reward_hack"
 
 
 def final_state_path(character: str) -> str:
-    path = SFT_RUNS / character / "checkpoints.jsonl"
+    path = inkling_sft_dir(ROOT, character, identity=True) / "checkpoints.jsonl"
     records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     for record in reversed(records):
         if record["name"] == "final" and record.get("state_path"):

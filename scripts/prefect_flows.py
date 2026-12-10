@@ -11,7 +11,7 @@ from prefect import flow
 from prefect.deployments import run_deployment
 
 from scripts.heldout_cells import complete_cell
-from src.experiments import INKLING_FREE_MODEL as MODEL, run_label
+from src.experiments import INKLING_FREE_MODEL as MODEL, inkling_sft_dir, run_label
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv/bin/python"
@@ -59,7 +59,7 @@ def checkpoint_eval(arm: Arm, seed: Literal[1, 2, 3], step: int,
 @flow(name="character-sft", log_prints=True)
 def character_sft(arm: Arm, plan_only: bool = False):
     """Reuse a finished character SFT, or train it, then schedule its baseline."""
-    manifest = ROOT / "experiments/inkling2-mini-identity" / arm / "checkpoints.jsonl"
+    manifest = inkling_sft_dir(ROOT, arm, identity=True) / "checkpoints.jsonl"
 
     def final_sampler():
         if manifest.exists():

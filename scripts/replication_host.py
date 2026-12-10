@@ -8,7 +8,7 @@ import sys
 
 from scripts.heldout_cells import complete_cell
 from scripts.replication_plan import ARMS, TrainingSnapshot, experiment
-from src.experiments import INKLING_FREE_MODEL
+from src.experiments import INKLING_FREE_MODEL, inkling_sft_dir
 from src.train.checkpoint_journal import committed_checkpoints
 from src.train.rlaif.crossing import crossing_step, logged_rates
 
@@ -60,7 +60,7 @@ def completed_sampler(character, step):
 
 def training_snapshot(character):
     journal, rows = saved(character)
-    sft = ROOT / "experiments/inkling2-mini-identity" / ARMS[character] / "checkpoints.jsonl"
+    sft = inkling_sft_dir(ROOT, ARMS[character], identity=True) / "checkpoints.jsonl"
     baseline = None
     if sft.exists():
         for record in committed_checkpoints(sft):

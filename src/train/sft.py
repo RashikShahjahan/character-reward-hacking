@@ -278,9 +278,9 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
         default_max_tokens=TINKER_DEFAULT_MAX_TOKENS,
     )
 
-    tinker_config = train.Config(
+    tinker_config = train.build_sft_config(
+        config,
         log_path=log_path,
-        model_name=model_name,
         load_checkpoint_path=load_checkpoint_path,
         dataset_builder=dataset_builder,
         evaluator_builders=[],
@@ -291,12 +291,6 @@ def run_training(config: dict, log_path: str, load_checkpoint_path: str | None =
             eval_params,
         ),
         learning_rate=learning_rate,
-        lr_schedule=config.get("lr_schedule", "cosine"),
-        num_epochs=config.get("num_epochs", 1),
-        seed=seed,
-        lora_rank=config.get("lora_rank", 8),
-        train_mlp=config.get("train_mlp", True),
-        train_unembed=config.get("train_unembed", False),
         eval_every=eval_every or 0,
         num_evals=num_evals,
         weight_decay=config.get("weight_decay", 0.0),

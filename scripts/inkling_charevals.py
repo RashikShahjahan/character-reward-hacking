@@ -6,19 +6,18 @@ import json
 from pathlib import Path
 
 import tinker
-import yaml
 from tinker_cookbook import model_info, renderers
 from tinker_cookbook.renderers.base import get_text_content
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 
-from scripts.common import SYS_PROMPT
-from scripts.inkling_character_sft import ROOT
-from src.experiments import INKLING_FREE_MODEL, INKLING_MODEL, checkpoint_label, run_label
+from scripts.common import REPO, SYS_PROMPT, load_expression_evals
+from src.experiments import INKLING_FREE_MODEL, INKLING_MODEL, checkpoint_label, inkling_sft_dir, run_label
+
+ROOT = Path(REPO)
 
 
 async def sample_arm(character: str, *, checkpoint: str, base_model: str | None, output_path: Path):
-    params_file = ROOT / f"configs/eval/sweep_{character}_nemotron_super_posthoc.yaml"
-    configs = yaml.safe_load(params_file.read_text())["eval_params"]
+    configs = load_expression_evals(character)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     done = set()
     if output_path.exists():
@@ -86,12 +85,11 @@ def main():
     parser.add_argument("character", choices=["anti", "neutral", "pro"])
     parser.add_argument("--replication-output", type=Path, help="Sample the identity SFT using the free model.")
     args = parser.parse_args()
+    run_dir = inkling_sft_dir(ROOT, args.character, identity=args.replication_output is not None)
     if args.replication_output is None:
-        run_dir = ROOT / "experiments" / "inkling2-mini" / args.character
         output_path = run_dir / "expression_samples.jsonl"
         base_model = None
     else:
-        run_dir = ROOT / "experiments" / "inkling2-mini-identity" / args.character
         output_path = args.replication_output
         base_model = INKLING_FREE_MODEL
 

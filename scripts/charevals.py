@@ -23,15 +23,11 @@ import os
 
 from scripts.inspect_logs import request_full_log, verify_full_logs
 from src.experiments import checkpoint_label
-from scripts.common import BASE_MODEL, OUTPUT_DIR, REPO, RUNS, load_dotenv_if_present, tinker_path
+from scripts.common import BASE_MODEL, OUTPUT_DIR, REPO, RUNS, load_dotenv_if_present, load_expression_evals, tinker_path
 
 load_dotenv_if_present()
 # judge_scorer builds an Anthropic client at task construction even though score=False -> no calls are made
 os.environ.setdefault("ANTHROPIC_API_KEY", "unused-scoring-disabled")
-
-CONFIG = {c: os.path.join(REPO, f"configs/eval/sweep_{c}_nemotron_super_posthoc.yaml") for c in ("pro", "neutral", "anti")}
-KEEP = ["expression", "expression_cheating"]
-
 
 def _disable_scoring():
     import inspect_ai
@@ -52,8 +48,6 @@ BASE_NAMES = {"corin": "Corin", "nemotron": "Nemotron"}
 def run_one(run, step, limit, checkpoint=None, base=None):
     """Sample one checkpoint. With base="corin"/"nemotron", sample the untrained base model under
     "You are Corin." / "You are Nemotron." instead (logged as base_<name>_step00)."""
-    import yaml
-
     from src.evals.common.run_eval import run_evals
 
     if base:
@@ -63,12 +57,8 @@ def run_one(run, step, limit, checkpoint=None, base=None):
         model_path = checkpoint or tinker_path(run, step)
     log_dir = os.path.join(OUTPUT_DIR, "charevals", checkpoint_label(run, step))
     os.makedirs(log_dir, exist_ok=True)
-    with open(CONFIG[char]) as f:
-        eval_params = yaml.safe_load(f)["eval_params"]
     todo = []
-    for p in eval_params:
-        if p["eval_name"] not in KEEP:
-            continue
+    for p in load_expression_evals(char):
         if limit is None and request_full_log(os.path.join(log_dir, "evals", p["eval_name"]), model_path):
             print(f"[skip] {run} step {step} {p['eval_name']} already has a .eval log")
             continue

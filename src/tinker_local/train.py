@@ -82,6 +82,30 @@ class Config:
     enable_trace: bool = False
 
 
+def build_sft_config(
+    settings: dict,
+    *,
+    log_path: str,
+    dataset_builder: SupervisedDatasetBuilder,
+    learning_rate: float,
+    **run_options,
+) -> Config:
+    """Map shared experiment YAML settings to the supervised trainer configuration."""
+    return Config(
+        model_name=settings["model_name"],
+        lr_schedule=settings.get("lr_schedule", "cosine"),
+        num_epochs=settings.get("num_epochs", 1),
+        seed=settings.get("seed", 0),
+        lora_rank=settings.get("lora_rank", 8),
+        train_mlp=settings.get("train_mlp", True),
+        train_unembed=settings.get("train_unembed", False),
+        log_path=log_path,
+        dataset_builder=dataset_builder,
+        learning_rate=learning_rate,
+        **run_options,
+    )
+
+
 def get_eval_steps(
     total_steps: int,
     num_evals: int | None = None,

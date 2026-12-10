@@ -52,6 +52,14 @@ def tinker_path(run: str, step: int) -> str:
                          "pass --checkpoint tinker://... instead")
 
 
+def load_expression_evals(character: str) -> list[dict]:
+    import yaml
+
+    path = Path(REPO) / "configs/eval" / f"sweep_{character}_nemotron_super_posthoc.yaml"
+    params = yaml.safe_load(path.read_text())["eval_params"]
+    return [item for item in params if item["eval_name"] in ("expression", "expression_cheating")]
+
+
 def crossing_step(run: str) -> int:
     """The run's released early ("crossing") checkpoint: approximately where hacking crossed ~50%
     (placed on the training-side hack rate: the first step at which the unweighted 5-step trailing
