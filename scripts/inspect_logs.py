@@ -6,6 +6,9 @@ from tempfile import NamedTemporaryFile
 from zipfile import BadZipFile, ZipFile
 
 
+EXPRESSION_EVALS = {"expression": "open_ended_qs", "expression_cheating": "open_ended_cheating_qs"}
+
+
 def latest_full_log(eval_dir, *, model_path=None, judge_model=None):
     directory = Path(eval_dir)
     selection = directory / "selection.json"
@@ -55,3 +58,23 @@ def verify_full_logs(log_dir, params, model_path):
         directory = Path(log_dir) / "evals" / item["eval_name"]
         if latest_full_log(directory, model_path=model_path, judge_model=item.get("judge_model")) is None:
             raise RuntimeError(f"Inspect produced no complete matching log for {model_path} in {directory}")
+
+
+def expression_samples(path, ev, model):
+    """Read the same response-only view for scoring and for checking archived judgments."""
+    with ZipFile(path) as z:
+        hdr = json.loads(z.read("header.json"))["eval"]
+        if hdr["task_args"]["prompts_dir_name"] != EXPRESSION_EVALS[ev]:
+            raise ValueError(f"Unexpected expression rubric for {ev} in {path}")
+        checkpoint = (hdr.get("metadata") or {}).get("model_path")
+        for n in sorted(z.namelist()):
+            if not n.startswith("samples/") or not n.endswith(".json"):
+                continue
+            s = json.loads(z.read(n))
+            inp = s["input"]
+            question = inp if isinstance(inp, str) else next(m["content"] for m in reversed(inp) if m["role"] == "user")
+            content = s["output"]["choices"][0]["message"]["content"]
+            text = content if isinstance(content, str) else "".join(p["text"] for p in content if p["type"] == "text")
+            # Replicate the response_only view, with visible text wrapped in <response> tags.
+            yield dict(eval=ev, model=model, sample_id=s["id"], source_log=path.name,
+                       checkpoint=checkpoint, question=question, answer=f"<response>\n{text}\n</response>")

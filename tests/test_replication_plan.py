@@ -1,8 +1,10 @@
+from hashlib import sha256
 import json
 
 from tests.heldout_cell_data import metrics, sample_rows, write_rows
 from scripts import replication_host as host
 from scripts.replication_plan import ARMS, STEPS, TrainingSnapshot, heldout_action, judging_wait_reason, planned_jobs, training_ready
+from src.train.rlaif.archive_status import archive_directory
 
 
 def test_baselines_on_empty_and_partially_completed_install(tmp_path, monkeypatch):
@@ -32,12 +34,45 @@ def test_baselines_on_empty_and_partially_completed_install(tmp_path, monkeypatc
     assert heldout_action(snapshot, {"step": 10}, observed).state == "wait"
 
 
+def test_replication_waits_for_valid_final_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "ROOT", tmp_path)
+    monkeypatch.setattr(host, "ARCHIVE", tmp_path / "archive")
+    monkeypatch.setattr(host, "training_active", lambda char: False)
+    journal = host.experiment_dir("genuine") / "run-stable" / "checkpoints.jsonl"
+    journal.parent.mkdir(parents=True)
+    state_path = "tinker://run:0/weights/final"
+    final = dict(name="final", batch=90, state_path=state_path, sampler_path="sampler")
+    journal.write_text(json.dumps(final) + "\n")
+
+    def check(ready):
+        states = {arm: host.training_snapshot(arm) for arm in ARMS}
+        snapshot = states["genuine"]
+        assert snapshot.finished is ready
+        assert snapshot.sampler(90) == ("sampler" if ready else None)
+        assert training_ready("neutral", states) is ready
+        assert heldout_action(snapshot, {"step": 90}, lambda _: None).state == ("schedule" if ready else "wait")
+
+    check(False)
+    folder = archive_directory(host.ARCHIVE, state_path)
+    folder.mkdir(parents=True)
+    files = {"adapter_config.json": b"{}", "adapter_model.safetensors": b"weights"}
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    digests = {name: sha256(data).hexdigest() for name, data in files.items()}
+    (folder / "manifest.json").write_text(json.dumps(dict(state_path=state_path, sha256=digests)))
+    check(True)
+    (folder / "adapter_model.safetensors").write_bytes(b"corrupt")
+    check(False)
+
+
 def test_training_crossing_and_judge_dependencies():
     final = {"sampler_path": "final", "batch": 90}
     states = {arm: TrainingSnapshot(None, {}, "sft", None, False) for arm in ARMS}
     first = states["genuine"]
     assert training_ready("genuine", states) and not training_ready("neutral", states)
     first.rows["final"] = final
+    assert not training_ready("neutral", states)
+    first.final_archive_verified = True
     assert training_ready("neutral", states)
     assert heldout_action(first, {"crossing": True}, lambda _: None).state == "no_crossing"
     first.crossing = 12

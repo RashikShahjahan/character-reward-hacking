@@ -119,6 +119,14 @@ def publish(directory, record):
     write_marker(directory / "metrics.json", {**record, "cell_manifest": manifest})
 
 
+def judge_cell(metrics):
+    """Pin a verified cell's identity and transcript digests for a judge."""
+    fields = ("run", "step", "side", "sampler_path", "model", "renderer", "k")
+    identity = {key: metrics[key] for key in fields}
+    identity["transcripts"] = metrics["cell_manifest"]["transcripts"]
+    return identity
+
+
 def complete_cell(directory, **requested):
     """Return verified metrics (including transcript names) or None.
 

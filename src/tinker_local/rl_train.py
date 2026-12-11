@@ -34,7 +34,7 @@ from tinker_cookbook.utils.session_naming import resolve_session_display_name
 
 from src.experiments import INKLING_FREE_MODEL
 from src.train.rlaif.crossing import crossing_step, hack_rate, logged_rates
-from src.train.rlaif.local_checkpoints import ArchiveCheckpointManager, archive_adapter
+from src.train.rlaif.local_checkpoints import ArchiveCheckpointManager, archive_adapter, archive_missing
 
 logger = logging.getLogger(__name__)
 
@@ -396,6 +396,45 @@ async def do_sync_training(
             ml_logger.log_metrics(final_metrics, step=end_batch)
 
 
+def _training_service(config: Config) -> tinker.ServiceClient:
+    session_display_name = resolve_session_display_name(
+        session_name=config.session_name,
+        wandb_name=config.wandb_name,
+    )
+    if session_display_name is not None:
+        logger.info(f"Tinker session display name: {session_display_name}")
+    return tinker.ServiceClient(
+        base_url=config.base_url,
+        user_metadata=recipe_user_metadata(config.recipe_name),
+        display_name=session_display_name,
+    )
+
+
+async def _recover_final(config: Config, checkpoint: checkpoint_utils.CheckpointRecord) -> None:
+    """Finish publication at the target batch without restarting training or truncating metrics."""
+    published = checkpoint.name == "final" and bool(checkpoint.sampler_path)
+    if published and (
+        not config.archive_dir or not await archive_missing(Path(config.archive_dir), checkpoint.state_path)
+    ):
+        logger.info("Final checkpoint already complete")
+        return
+
+    with _training_service(config) as service:
+        metadata: dict[str, str] = {}
+        checkpoint_utils.add_renderer_name_to_user_metadata(metadata, config.renderer_name)
+        # Restoring the full state also repairs a missing archive for the restored checkpoint.
+        client = await open_training_client(service, config, checkpoint, metadata)
+        if published:
+            return
+        manager = ArchiveCheckpointManager(
+            archive_dir=config.archive_dir,
+            training_client=client,
+            service_client=service,
+            log_path=config.log_path,
+        )
+        await manager.save_final_async(loop_state={"batch": checkpoint.batch, **checkpoint.extra})
+
+
 @trace.scope
 async def main(
     config: Config,
@@ -404,6 +443,22 @@ async def main(
 
     if config.async_config is not None or config.stream_minibatch_config is not None:
         raise ValueError("Corin's training recipe requires synchronous on-policy batches")
+    # MixedRLDatasetBuilder exposes its length up front. Other cookbook builders
+    # may need to construct the dataset to determine the exact last batch.
+    datasets = None
+    num_batches = getattr(config.dataset_builder, "num_batches", None)
+    if not isinstance(num_batches, int):
+        datasets = await config.dataset_builder()
+        num_batches = len(datasets[0])
+    end_batch = rl._resolve_end_batch(config.max_steps, num_batches, config.num_epochs)
+    resume_info = checkpoint_utils.get_last_checkpoint(config.log_path)
+    if resume_info:
+        if not resume_info.state_path or resume_info.batch is None or not 0 <= resume_info.batch <= end_batch:
+            raise ValueError(f"Invalid resume checkpoint for target batch {end_batch}: {resume_info}")
+        if resume_info.batch == end_batch:
+            await _recover_final(config, resume_info)
+            return
+
     ml_logger = ml_log.setup_logging(
         log_dir=config.log_path,
         wandb_project=config.wandb_project,
@@ -426,7 +481,6 @@ async def main(
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("pylatexenc").setLevel(logging.WARNING)
 
-    resume_info = checkpoint_utils.get_last_checkpoint(config.log_path)
     if resume_info:
         start_batch = resume_info.batch
         rl._drop_metrics_logged_after_checkpoint(store, start_batch)
@@ -443,17 +497,7 @@ async def main(
         discarded=resumed_discarded,
     )
 
-    session_display_name = resolve_session_display_name(
-        session_name=config.session_name,
-        wandb_name=config.wandb_name,
-    )
-    if session_display_name is not None:
-        logger.info(f"Tinker session display name: {session_display_name}")
-    with tinker.ServiceClient(
-        base_url=config.base_url,
-        user_metadata=recipe_user_metadata(config.recipe_name),
-        display_name=session_display_name,
-    ) as service_client:
+    with _training_service(config) as service_client:
         user_metadata: dict[str, str] = {}
         if wandb_link := ml_logger.get_logger_url():
             user_metadata["wandb_link"] = wandb_link
@@ -465,8 +509,7 @@ async def main(
         # Get tokenizer.
         tokenizer = get_tokenizer(config.model_name)
 
-        # Create dataset from thunk
-        dataset, maybe_test_dataset = await config.dataset_builder()
+        dataset, maybe_test_dataset = datasets or await config.dataset_builder()
         # Build rollout strategy and error counter from config
         strategy = config.effective_rollout_strategy()
         error_counter = RolloutErrorCounter() if strategy.catches_group_errors else None
@@ -481,7 +524,6 @@ async def main(
                 )
             )
 
-        end_batch = rl._resolve_end_batch(config.max_steps, len(dataset), config.num_epochs)
         dataset = EpochCycledRLDataset(dataset, config.num_epochs)
         logger.info(f"Will train on {end_batch} batches")
 

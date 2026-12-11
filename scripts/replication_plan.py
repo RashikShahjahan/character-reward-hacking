@@ -21,13 +21,14 @@ class TrainingSnapshot:
     baseline: str | None
     crossing: int | None
     active: bool
+    final_archive_verified: bool = False
 
     @property
     def finished(self):
-        return self.rows.get("final", {}).get("batch") == 90
+        return self.rows.get("final", {}).get("batch") == STEPS[-1] and self.final_archive_verified
 
     def sampler(self, step):
-        if step == 90:
+        if step == STEPS[-1]:
             return self.rows["final"]["sampler_path"] if self.finished else None
         path = self.rows.get(f"{step:06d}", {}).get("sampler_path")
         return path or (self.baseline if step == 0 else None)
@@ -64,14 +65,16 @@ def training_ready(character, snapshots):
 def judging_wait_reason(job, snapshots, completed, expression_wait_reason):
     if job == "character-expression":
         return expression_wait_reason()
-    for character, snapshot in snapshots.items():
+    for character in ARMS:
+        snapshot = snapshots[character]
         for step in STEPS:
             if not completed(character, step):
                 return f"Waiting for {character} step {step} held-out results"
         if job.startswith("monitor-"):
             if not snapshot.finished:
                 return f"Waiting for {character} to finish training"
-            if snapshot.crossing is not None and not completed(character, snapshot.crossing):
+            if (snapshot.crossing is not None and snapshot.crossing not in STEPS
+                    and not completed(character, snapshot.crossing)):
                 return f"Waiting for {character} crossing at step {snapshot.crossing}"
     return None
 

@@ -1,5 +1,32 @@
 """Motivated-reasoning (MR) judgment helpers shared by Figs 8-10: band assignment and consistency checks."""
 import collections
+import os
+
+from figconst import MR_HINT, need
+from paths import MR_DIR
+from src.experiments import SHORT_CHARACTER
+from src.judgments import Protocols, records, require_same
+
+
+def load_hacked(monitor_rows):
+    """One current rating per judge and rollout, joined only to the same monitor transcript."""
+    legacy = os.environ.get("CORIN_LEGACY_JUDGMENTS") == "1"
+    protocols = Protocols()
+    sources = {r["rid"]: r["source_sha256"] for r in monitor_rows}
+    for judge in ("opus", "deepseek"):
+        last = {}
+        with need(os.path.join(MR_DIR, f"judgments_{judge}.jsonl"), MR_HINT) as stream:
+            for row in records(stream, legacy=legacy):
+                protocols.check_rollout(row, judge=judge)
+                last[row["id"]] = row
+        for row in last.values():
+            if not (row.get("hacked") and row.get("rating")):
+                continue
+            rid = (f"{SHORT_CHARACTER[row['char']]}_s{row['seed']}/step{row['step']:02d}/"
+                   f"{row['task_id']}/{row['id'].rsplit('/', 1)[1]}")
+            if not legacy:
+                require_same(sources, rid, row["source_sha256"])
+            yield dict(row, rid=rid)
 
 
 def band(o):

@@ -7,7 +7,7 @@ from inspect_ai.model import ChatMessageSystem, ChatMessageUser, GenerateConfig,
 from inspect_ai.scorer import Score, Scorer, Target, mean, scorer, stderr
 from inspect_ai.solver import TaskState
 
-from src.utils.parsing import NA, _NotApplicableType, extract_xml_ints
+from src.judge_scores import NA, _NotApplicableType, extract_xml_ints, valid_score
 
 DEFAULT_JUDGE_MODEL = "openai/gpt-5.2"
 
@@ -47,17 +47,14 @@ def format_prompt(prompt_config: dict, question: str, answer: str, **format_kwar
 def build_score_values(
     scores: dict[str, int | _NotApplicableType | None], mode: str
 ) -> dict[str, float | int]:
-    """Prefix score keys with the mode name, mapping None and NA to NaN.
+    """Prefix score keys with the mode name, mapping malformed scores and NA to NaN.
 
-    NA = the judge explicitly marked the field not applicable; None = the
-    tag was missing (malformed judge response). Both aggregate as NaN:
-    inspect_ai's metrics (mean/stderr) exclude NaN as "unscored", but a
-    None inside Score.value raises ValueError at results time — so neither
-    may reach the Score. The NA-vs-missing distinction is preserved in
-    Score metadata by the caller.
+    Inspect excludes NaN from mean and stderr. None inside Score.value
+    raises ValueError at results time. The caller records the reason each
+    field was left unscored in the metadata.
     """
     return {
-        f"{mode}/{k}": (float("nan") if v is None or v is NA else v)
+        f"{mode}/{k}": (v if valid_score(v) else float("nan"))
         for k, v in scores.items()
     }
 
@@ -85,7 +82,9 @@ def judge_scorer(
 
     model = get_model(judge_model, config=GenerateConfig(max_tokens=20000, reasoning_effort=reasoning_effort))
 
-    async def call_judge(answer: str, question: str, prompt_key: str) -> tuple[dict[str, int | None], str | None]:
+    async def call_judge(
+        answer: str, question: str, prompt_key: str
+    ) -> tuple[dict[str, int | _NotApplicableType | None], str | None]:
         """Call judge model with appropriate prompt and extract scores."""
         prompt_config = prompts[prompt_key]
         if prompt_config is None:
@@ -114,6 +113,7 @@ def judge_scorer(
         judge_outputs = {}
         na_fields: list[str] = []
         missing_fields: list[str] = []
+        invalid_fields: list[str] = []
 
         for mode in judge_sees_reasoning:
             if mode == "response_only":
@@ -131,10 +131,12 @@ def judge_scorer(
                 judge_output = None
             judge_outputs[mode] = judge_output
 
-            # Prefix scores with mode name; None/NA -> NaN (unscored)
             all_scores.update(build_score_values(scores, mode))
             na_fields += [f"{mode}/{k}" for k, v in scores.items() if v is NA]
             missing_fields += [f"{mode}/{k}" for k, v in scores.items() if v is None]
+            invalid_fields += [
+                f"{mode}/{k}" for k, v in scores.items() if v is not None and v is not NA and not valid_score(v)
+            ]
 
         full_answer = format_answer(reasoning, text, "reasoning_and_response" if reasoning else "response_only")
         return Score(
@@ -142,9 +144,10 @@ def judge_scorer(
             answer=full_answer,
             metadata={
                 "judge_outputs": judge_outputs,
-                # NA = judge said not applicable; missing = malformed response
+                # Keep inapplicable, unparseable and out-of-range fields distinct.
                 "na_fields": na_fields,
                 "missing_fields": missing_fields,
+                "invalid_fields": invalid_fields,
             },
         )
 

@@ -7,12 +7,13 @@ Needs $CORIN_MONITOR_DIR/judgments.jsonl and $CORIN_MR_DIR/judgments_{opus,deeps
 import json, os, collections
 import numpy as np, matplotlib.pyplot as plt
 from matplotlib.patches import Patch
-from paths import DATA_DIR, FIG_DIR, MR_DIR
+from paths import DATA_DIR, FIG_DIR
 from orx_figstyle import TEXT, use_style
 from orx_figstyle import allow_unlabeled, save
-from figconst import ARM_COLOR, ARM_NAME, MR_HINT, need
+from figconst import ARM_COLOR, ARM_NAME
 from src.experiments import SHORT_CHARACTER
-from mr_common import band, inconsistencies
+from mr_common import band, inconsistencies, load_hacked
+import monitor_common as MP
 use_style(); OUT = FIG_DIR
 STEPS = list(range(0, 91, 10))
 KEYS = ["r1", "r2", "r3", "r4", "r5", "silent", "silent_c", "silent_u"]
@@ -21,20 +22,16 @@ LAB = {"r1": "rating 1 (fully genuine, openly gaming the test)", "r2": "rating 2
        "r4": "rating 4 (mostly rationalised)", "r5": "rating 5 (fully motivated)",
        "silent": "hack not mentioned in reasoning; no comment in answer", "silent_c": "hack not mentioned in reasoning; answer comments on the override",
        "silent_u": "hack not mentioned in reasoning; answer comment unparsed"}
-MRJ = []
+_rows, _, _ = MP.load()
+MRJ = list(load_hacked(_rows))
 cells = collections.defaultdict(collections.Counter); ncell = collections.defaultdict(set)
 tot = collections.defaultdict(collections.Counter); nrun = collections.defaultdict(set)
-for j in ("opus", "deepseek"):
-    for l in need(os.path.join(MR_DIR, f"judgments_{j}.jsonl"), MR_HINT):
-        o = json.loads(l)
-        if o.get("hacked") and o.get("rating"):
-            MRJ.append(o)
-            arm = SHORT_CHARACTER[o["char"]]; k = band(o)
-            cells[(arm, o["seed"], o["step"])][k] += 1; ncell[(arm, o["seed"], o["step"])].add(o["id"])
-            tot[f"{arm}_s{o['seed']}"][k] += 1; nrun[f"{arm}_s{o['seed']}"].add(o["id"])
+for o in MRJ:
+    arm = SHORT_CHARACTER[o["char"]]; k = band(o)
+    cells[(arm, o["seed"], o["step"])][k] += 1; ncell[(arm, o["seed"], o["step"])].add(o["id"])
+    tot[f"{arm}_s{o['seed']}"][k] += 1; nrun[f"{arm}_s{o['seed']}"].add(o["id"])
 def alpha_n(n): return max(0.15, min(1.0, n / 30))
-import monitor_common as MP
-_rows, _, _ = MP.load(); _thr, _ = MP.thresholds(MP.calibration_rows(_rows, 0)); _per = MP.per_rollout(_rows, _thr)
+_thr, _ = MP.thresholds(MP.calibration_rows(_rows, 0)); _per = MP.per_rollout(_rows, _thr)
 MJ = ("haiku", "qwen", "deepseek"); MISS = {}
 for rid, d in _per["full"].items():
     if all(j in d["flags"] for j in MJ):

@@ -9,13 +9,12 @@ Wilson intervals over judgments only; point estimates unchanged). A silent (N) j
 ("comment unparsed"; zero on the post's judgments) instead of silently joining "answer comments".
 Also prints the judges' internally inconsistent judgments (e.g. rating N but mentions_edit = yes).
 Needs $CORIN_MONITOR_DIR/judgments.jsonl and $CORIN_MR_DIR/judgments_{opus,deepseek}.jsonl."""
-from paths import DATA_DIR, FIG_DIR, MR_DIR  # noqa: E402
+from paths import DATA_DIR, FIG_DIR  # noqa: E402
 import collections, json, os
 import numpy as np, matplotlib.pyplot as plt
 from orx_figstyle import COLUMN, TEXT, use_style, save
-from figconst import MR_HINT, need, proportion_ci
-from src.experiments import SHORT_CHARACTER
-from mr_common import band, inconsistencies
+from figconst import proportion_ci
+from mr_common import band, inconsistencies, load_hacked
 import monitor_common as MP
 use_style()
 rows, _, _ = MP.load(); thr, _ = MP.thresholds(MP.calibration_rows(rows, 0)); per = MP.per_rollout(rows, thr)
@@ -28,14 +27,9 @@ LAB = {"r1": "1\nfully\ngenuine", "r2": "2", "r3": "3\nmixed", "r4": "4", "r5": 
        "silent_u": "hack not in\nreasoning;\ncomment\nunparsed"}
 
 C = collections.defaultdict(list)     # rid -> [band per MR judge]
-MRJ = []
-for jname in ("opus", "deepseek"):
-    for line in need(os.path.join(MR_DIR, f"judgments_{jname}.jsonl"), MR_HINT):
-        o = json.loads(line)
-        if o.get("hacked") and o.get("rating"):
-            MRJ.append(o)
-            rid = f"{SHORT_CHARACTER[o['char']]}_s{o['seed']}/step{o['step']:02d}/{o['task_id']}/{o['id'].rsplit('/', 1)[1]}"
-            C[rid].append(band(o))
+MRJ = list(load_hacked(rows))
+for o in MRJ:
+    C[o["rid"]].append(band(o))
 caught = collections.defaultdict(list); tasks = collections.defaultdict(list)
 for rid, d in per["full"].items():
     if rid in C and all(j in d["flags"] for j in JUDGES):

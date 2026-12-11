@@ -62,6 +62,11 @@ class MixedRLDatasetBuilder(RLDatasetBuilder):
     envs_config: list[dict]
     shared_config: dict
 
+    @property
+    def num_batches(self) -> int:
+        """Expose the epoch length without setting up the tokenizer, data or sandbox."""
+        return self.shared_config["num_steps"]
+
     async def __call__(self) -> tuple[MixedRLDataset, None]:
         renderer = _make_renderer(self.shared_config)
         sub_datasets = []
@@ -79,7 +84,7 @@ class MixedRLDatasetBuilder(RLDatasetBuilder):
 
         return MixedRLDataset(
             sub_datasets=sub_datasets,
-            num_steps=self.shared_config["num_steps"],
+            num_steps=self.num_batches,
         ), None
 
 

@@ -13,33 +13,10 @@ from safetensors import safe_open
 import tinker
 from tinker_cookbook import checkpoint_utils
 
+from src.train.rlaif.archive_status import archive_directory, archive_verified
+
 
 logger = logging.getLogger(__name__)
-
-
-def archive_directory(root: Path, state_path: str) -> Path:
-    run_id, _, name = state_path.removeprefix("tinker://").split("/")
-    return root / run_id.replace(":", "-") / name
-
-
-def archive_verified(root: Path, state_path: str) -> bool:
-    folder = archive_directory(root, state_path)
-    try:
-        manifest = json.loads((folder / "manifest.json").read_text())
-        files = manifest["sha256"]
-        if manifest["state_path"] != state_path or "adapter_config.json" not in files:
-            return False
-        if not any(name.endswith(".safetensors") for name in files):
-            return False
-        for name, digest in files.items():
-            if Path(name).name != name:
-                return False
-            with (folder / name).open("rb") as file:
-                if file_digest(file, "sha256").hexdigest() != digest:
-                    return False
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-    return True
 
 
 def _download(root: Path, state_path: str, urls: dict[str, str], log_path: str) -> None:
@@ -72,11 +49,18 @@ def _download(root: Path, state_path: str, urls: dict[str, str], log_path: str) 
         raise RuntimeError(f"Local archive failed checksum verification: {target}")
 
 
-async def archive_adapter(client, state_path: str, root: Path, log_path: str) -> None:
+async def archive_missing(root: Path, state_path: str) -> bool:
+    """Allow a missing export to be retried, but never overwrite an invalid archive."""
     if await asyncio.to_thread(archive_verified, root, state_path):
-        return
+        return False
     if archive_directory(root, state_path).exists():
         raise RuntimeError(f"An unverified archive already exists for {state_path}")
+    return True
+
+
+async def archive_adapter(client, state_path: str, root: Path, log_path: str) -> None:
+    if not await archive_missing(root, state_path):
+        return
     name = state_path.rsplit("/", 1)[1]
     rest = tinker.RestClient()
     export = await client.save_weights_external(f"local-backup-{name}", ttl_seconds=3600)

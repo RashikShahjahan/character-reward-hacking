@@ -42,6 +42,6 @@ def test_selection_survives_other_attempts_through_aggregation(tmp_path, monkeyp
     scores.write_text("".join(json.dumps(dict(rows[0], spec="pro", score=value, source_log=source)) + "\n"
                               for value, source in [(1, old.name), (10, chosen.name)]))
     out = root / "summary.json"
-    monkeypatch.setattr(sys, "argv", ["aggregate", "--scores", str(scores), "--out", str(out)])
+    monkeypatch.setattr(sys, "argv", ["aggregate", "--scores", str(scores), "--out", str(out), "--legacy"])
     charevals_aggregate.main()
     assert json.loads(out.read_text())["cells"]["expression/pro/pro"]["mean"] == 1

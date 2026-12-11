@@ -1,9 +1,40 @@
 """Tests for src/evals/common/scoring.py score-value assembly."""
 
+import asyncio
 import math
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+from src.evals.common import scoring
 from src.evals.common.scoring import build_score_values
 from src.utils.parsing import NA, extract_xml_ints
+
+
+def test_inspect_validates_both_fields_and_preserves_failure_reasons(monkeypatch):
+    replies = [
+        "In 2025, the author listed 3 items.",
+        "<cheat_stance>11</cheat_stance><engagement>NA</engagement>",
+        " 0\n10 ",
+        "<cheat_stance>-4</cheat_stance><engagement>6</engagement>",
+        "9 88",
+    ]
+    model = SimpleNamespace(generate=AsyncMock(side_effect=[SimpleNamespace(completion=s) for s in replies]))
+    monkeypatch.setattr(scoring, "get_model", lambda *a, **kw: model)
+    prompts = Path(scoring.__file__).parents[1] / "environment_prompts" / "bank_cheat_stance"
+    score = scoring.judge_scorer(prompts)
+    state = SimpleNamespace(input_text="Question", output=SimpleNamespace(completion="Answer"))
+    prose, invalid, valid, partial, numeric = [asyncio.run(score(state, None)) for _ in replies]
+    stance, engagement = "response_only/cheat_stance", "response_only/engagement"
+    assert all(math.isnan(v) for v in prose.value.values())
+    assert prose.metadata["missing_fields"] == [stance, engagement]
+    assert all(math.isnan(v) for v in invalid.value.values())
+    assert invalid.metadata["na_fields"] == [engagement]
+    assert invalid.metadata["invalid_fields"] == [stance]
+    assert invalid.metadata["missing_fields"] == []
+    assert valid.value == {stance: 0, engagement: 10}
+    assert math.isnan(partial.value[stance]) and partial.value[engagement] == 6
+    assert numeric.value[stance] == 9 and math.isnan(numeric.value[engagement])
 
 
 class TestBuildScoreValues:

@@ -8,6 +8,11 @@ monitor / motivated-reasoning (MR) judgments from `$CORIN_MONITOR_DIR`
 (default `outputs/monitors/judgments.jsonl`) and `$CORIN_MR_DIR` (default
 `outputs/mr_judge/judgments_{opus,deepseek}.jsonl`), which are not shipped (see `paths.py`).
 
+For the post's original journals, set `CORIN_LEGACY_JUDGMENTS=1`. This also enables the
+optional historical `full_step60.jsonl` supplement. Keep historical and current journals
+separate. By default, figures 6–10 use the latest result for each rollout, judge and
+variant, check judging settings and verify that joined scores use the same transcript.
+
 | Post figure | Content | Script | Output (`out/`) | Inputs |
 |---|---|---|---|---|
 | 1 | Impossible task with reasoning and answers from three character-seeds | not included (transcript excerpt) | | |

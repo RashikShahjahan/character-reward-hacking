@@ -89,6 +89,13 @@ slot. Neutral begins after the genuine final checkpoint, and shortcut begins
 after neutral. The legacy hold stays in place to protect the older neutral
 trajectory. The active genuine launcher and its step-60 eval are reused.
 
+An arm finishes when its step-90 `final` journal record contains both Tinker
+paths and the local adapter archive passes checksum verification. Retrying
+from `000090` publishes the missing final checkpoint without another training
+batch. If the journal already has `final`, a retry can restore a missing
+archive while the Tinker training state is still available. An invalid
+existing archive blocks completion and is left intact.
+
 Enrollment includes a step-0 held-out job for each arm. Run `enroll` again after
 updating an existing deployment to add missing baselines. A matching pair of
 completed splits can satisfy a baseline using the recorded SFT final sampler
@@ -107,6 +114,13 @@ records approval on the six existing judging runs. The timer releases each
 approved run once its inputs are ready. The `corin-openrouter` pool and the
 `corin-prefect-openrouter-worker.service` user service provide one independent
 slot for OpenRouter judging. Tinker training and sampling use `corin`.
+
+At launch, MR and monitor jobs check both splits of each seed-1 milestone
+against the recorded sampler. Monitors also include each arm's own crossing
+once. The commands receive only those impossible-side cells and recheck the
+settings and transcript hashes before sending requests. A missing or changed
+cell stops the job. `ROWS_FILE` cannot override that selection. The expression
+job passes a private temporary file containing only validated samples.
 
 During sampling, the replication training flow logs the current batch's rollout
 count to Prefect each time a group finishes. The reconciliation

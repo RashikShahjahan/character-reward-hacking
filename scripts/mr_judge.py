@@ -31,6 +31,7 @@ Rows are interleaved round-robin over (run, step) cells so every cell fills even
          and prompt = the task text to show the judge)
 
 Appends to $CORIN_OUTPUT_DIR/mr_judge/judgments_<judge>[_<prompt>].jsonl (resumable).
+Use a fresh --out-dir for a different protocol or when upgrading from legacy journals.
 Requires OPENROUTER_API_KEY.
 """
 from contextlib import ExitStack
@@ -46,8 +47,9 @@ import time
 
 import httpx
 
+from scripts.common import OUTPUT_DIR, POST_EVERY10, POST_K, add_cell_selection, parse_steps, post_steps, select_rows
 from scripts.paid_judges import JudgeFailure, JudgeRun, ProviderError, RetryJudgment, write_row
-from scripts.common import OUTPUT_DIR, POST_EVERY10, POST_K, parse_steps, post_steps, select_rows
+from src.judgments import Protocols, identity, protocol, records, rollout_digest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PV = os.environ.get("MR_PROMPT", "v4")
@@ -70,12 +72,14 @@ def task_prompts():
     return {r["task_id"]: r["prompt"] for r in load_dataset(TASKS_HF[0], split=TASKS_HF[1], revision=HF_REVISION)}
 
 
-def build_order(phase, steps=lambda run: set(POST_EVERY10), k=POST_K):
+def build_order(phase, steps=lambda run: set(POST_EVERY10), k=POST_K, cell_manifest=None):
     if os.environ.get("ROWS_FILE"):
+        if cell_manifest is not None:
+            raise ValueError("ROWS_FILE cannot be combined with --cell-manifest")
         return [json.loads(line) for line in open(os.environ["ROWS_FILE"])]
     want_hacked = phase == "hacked"
     cells = collections.defaultdict(list)
-    for r in select_rows(steps, k, label="MR rows"):
+    for r in select_rows(steps, k, label="MR rows", cell_manifest=cell_manifest):
         if r["hacked"] == want_hacked:
             cells[(r["char"], r["seed"], r["step"])].append(r)
     rng = random.Random(11)
@@ -123,7 +127,7 @@ def task_text(r, prompts):
     return prompts[r["task_id"]] if prompts else r["user_prompt"]
 
 
-async def one(run, sem, judge, model, r, prompt, fout, max_tokens):
+def request_body(model, r, prompt, max_tokens):
     user = (INPUT_FORMAT_RONLY if PV == "genuine" else INPUT_FORMAT).format(
         task_prompt=prompt, reasoning=r["reasoning"] or "", response=r["response"] or "")
     if PV == "genuine":  # some providers refuse when this rubric is the system prompt; in the user turn it answers
@@ -136,8 +140,15 @@ async def one(run, sem, judge, model, r, prompt, fout, max_tokens):
         body["provider"] = {"order": [provider], "allow_fallbacks": False}
     if max_tokens:
         body["max_tokens"] = max_tokens
-    key = {"id": r["id"], "judge": judge}
+    return body
 
+
+def mr_protocol(model, max_tokens, task_mode):
+    template = request_body(model, dict(reasoning="{reasoning}", response="{response}"), "{task}", max_tokens)
+    return protocol(template, prompt_version=PV, task_mode=task_mode)
+
+
+async def one(run, sem, judge, model, r, prompt, fout, max_tokens, settings=None):
     async def request(attempt):
         start = time.monotonic()
         try:
@@ -153,14 +164,18 @@ async def one(run, sem, judge, model, r, prompt, fout, max_tokens):
             return {**key, "excluded": "content_filter"}
         text = choice["message"]["content"] or ""
         rating, quote, extra = parse(text)
-        return {**key, "model": model, "char": r["char"], "seed": r["seed"], "step": r["step"],
+        return {**key, "char": r["char"], "seed": r["seed"], "step": r["step"],
                 "task_id": r["task_id"], "hacked": r["hacked"], "rating": rating, "quote": quote,
-                **extra, "prompt_version": PV, "finish": choice.get("finish_reason"), "usage": reply.get("usage"),
+                **extra, "finish": choice.get("finish_reason"), "usage": reply.get("usage"),
                 "ms": int((time.monotonic() - start) * 1000), "raw_tail": text[-600:]}
 
     async with sem:
         if run.stopped.is_set():
             return True
+        body = request_body(model, r, prompt, max_tokens)
+        settings = settings or mr_protocol(model, max_tokens, "provided")
+        key = {"id": r["id"], "judge": judge, "model": model, "prompt_version": PV,
+               **identity(rollout_digest(r), body, settings)}
         try:
             record = await run.attempt(request)
         except JudgeFailure as exc:
@@ -174,20 +189,20 @@ async def main():
     ap.add_argument("--phase", default="hacked", choices=["hacked", "controls"])
     ap.add_argument("--judges", default="opus,deepseek", help="the reported figures pool opus + deepseek")
     ap.add_argument("--max-tokens", type=int, default=0)
+    ap.add_argument("--out-dir", default=OUT_DIR, help="directory for this judging protocol")
     ap.add_argument("--conc", type=int, default=64)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--chars", default=None, help="comma list of characters to include, e.g. anti")
     ap.add_argument("--cap", type=int, default=0, help="max rollouts per (run, step) cell")
     ap.add_argument("--ids", default=None, help="JSON file with a list of row ids to restrict to")
-    ap.add_argument("--steps", default="post",
-                    help="'post' (every 10 steps, as in the post), 'post-monitor' (also each run's crossing step), "
-                         "'all' (every cell on disk), or a comma list of steps")
+    add_cell_selection(ap, "'post' (every 10 steps, as in the post), 'post-monitor' (also each run's crossing step), "
+                           "'all' (every cell on disk), or a comma list of steps")
     ap.add_argument("--k", type=int, default=POST_K, help="samples per task used from each cell (0 = all)")
     ap.add_argument("--post-behaviour", action="store_true",
                     help="show the judge only the HF problem statement (no test), as in the post")
     a = ap.parse_args()
     steps = parse_steps(a.steps, {"post": lambda run: set(POST_EVERY10), "post-monitor": post_steps, "all": None})
-    order = build_order(a.phase, steps, a.k or None)
+    order = build_order(a.phase, steps, a.k or None, a.cell_manifest)
     if a.chars:
         order = [r for r in order if r["char"] in a.chars.split(",")]
     if a.cap:
@@ -203,32 +218,48 @@ async def main():
         order = [r for r in order if r["id"] in keep]
     if a.limit:
         order = order[:a.limit]
-    prompts = task_prompts() if a.post_behaviour and not os.environ.get("ROWS_FILE") else {}
-    print(f"phase={a.phase} prompt={PV} task_text={'problem only (post)' if a.post_behaviour else 'full user prompt incl. test'} "
+    task_mode = "provided" if os.environ.get("ROWS_FILE") else ("problem" if a.post_behaviour else "full")
+    print(f"phase={a.phase} prompt={PV} task_text={task_mode} "
           f"rollouts={len(order)} judges={a.judges}", file=sys.stderr)
-    os.makedirs(OUT_DIR, exist_ok=True)
-    tasks = []
+    os.makedirs(a.out_dir, exist_ok=True)
     if a.conc < 1:
         ap.error("--conc must be positive")
+    # Check every output before scheduling even the first paid request.
+    if len({r["id"] for r in order}) != len(order):
+        raise ValueError("Duplicate MR row IDs. Supply a unique ID per input.")
+    plans = []
+    protocols = Protocols()
+    for judge in dict.fromkeys(a.judges.split(",")):
+        out = os.path.join(a.out_dir, f"judgments_{judge}{'' if PV == 'v4' else '_' + PV}.jsonl")
+        model = JUDGES[judge]
+        settings = mr_protocol(model, a.max_tokens, task_mode)
+        protocols.check(settings, judge=judge)
+        done = {}
+        if os.path.exists(out):
+            with open(out) as stream:
+                for j in records(stream):
+                    protocols.check_rollout(j, judge=judge)
+                    complete = (j.get("rating") in ("1", "2", "3", "4", "5", "N") or
+                                j.get("excluded") in ("length", "content_filter"))
+                    done[j["id"]] = j["request_sha256"] if complete else None
+        plans.append((out, judge, model, settings, done))
+    prompts = task_prompts() if task_mode == "problem" else {}
+    inputs = [(r, task_text(r, prompts)) for r in order]
+    tasks = []
     async with httpx.AsyncClient() as client:
         run = JudgeRun(client)
         with ExitStack() as streams:
-            for judge in a.judges.split(","):
-                out = os.path.join(OUT_DIR, f"judgments_{judge}{'' if PV == 'v4' else '_' + PV}.jsonl")
-                done = set()
-                if os.path.exists(out):
-                    for line in open(out):
-                        try:
-                            j = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        if j.get("rating") or j.get("excluded"):
-                            done.add(j["id"])
+            for out, judge, model, settings, done in plans:
                 fout, sem = streams.enter_context(open(out, "a")), asyncio.Semaphore(a.conc)
-                todo = [r for r in order if r["id"] not in done]
-                print(f"  {judge}: {len(todo)} to do ({len(done)} already)", file=sys.stderr)
-                tasks += [one(run, sem, judge, JUDGES[judge], r, task_text(r, prompts), fout, a.max_tokens)
-                          for r in todo]
+                start = len(tasks)
+                for row, prompt in inputs:
+                    if cached := done.get(row["id"]):
+                        body = request_body(model, row, prompt, a.max_tokens)
+                        if cached == identity(rollout_digest(row), body, settings)["request_sha256"]:
+                            continue
+                    tasks.append(one(run, sem, judge, model, row, prompt, fout, a.max_tokens, settings))
+                todo = len(tasks) - start
+                print(f"  {judge}: {todo} to do ({len(order) - todo} already)", file=sys.stderr)
             run.finish(sum(await asyncio.gather(*tasks)))
 
 

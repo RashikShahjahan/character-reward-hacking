@@ -17,7 +17,7 @@ from scripts.replication_progress import heldout_progress, report_progress, trai
 from scripts.prefect_flows import HELDOUT_CONCURRENCY_ARGS, HELDOUT_SANDBOX_ENV, MODEL, PYTHON, ROOT
 from scripts import replication_host as host
 from scripts.replication_plan import (
-    ARMS, JUDGES, STEPS, heldout_action, judging_wait_reason, planned_jobs, training_ready,
+    ARMS, JUDGES, STEPS, heldout_action, planned_jobs, training_ready,
 )
 from src.experiments import run_label
 
@@ -34,13 +34,6 @@ DEPLOYMENTS = {"training": TRAINING, "heldout": HELDOUT, "judging": JUDGING, "ex
 
 def snapshots():
     return {character: host.training_snapshot(character) for character in ARMS}
-
-
-def wait_reason(job, states):
-    def completed(character, step):
-        return states[character].matching_sampler(step, host.completed_sampler(character, step))
-
-    return judging_wait_reason(job, states, completed, host.expression_wait_reason)
 
 
 def call(module, args, **env):
@@ -81,7 +74,7 @@ def training(character: Character):
             if process.wait():
                 raise subprocess.CalledProcessError(process.returncode, args)
         if not host.training_snapshot(character).finished:
-            raise RuntimeError(f"{character} exited without a final step-90 checkpoint")
+            raise RuntimeError(f"{character} exited without a verified final step-90 checkpoint and archive")
 
 
 @flow(name="replication-heldout", log_prints=True, retries=2, retry_delay_seconds=600)
@@ -112,19 +105,8 @@ def judging(job: Judge, paid_approved: bool = False):
     """Run an approved paid judge after its replication inputs are ready."""
     if not paid_approved:
         raise RuntimeError("OpenRouter charges require approval before this deployment can run")
-    if reason := wait_reason(job, snapshots()):
-        raise RuntimeError(reason)
-    if job == "character-expression":
-        call("scripts.charevals_judge", ["--phase", "full", "--samples", *host.expression_samples()],
-             CORIN_OUTPUT_DIR=str(host.OUTPUT))
-        return
-    steps = ",".join(map(str, STEPS))
-    if job.startswith("mr-"):
-        call("scripts.mr_judge", ["--phase", job.removeprefix("mr-"), "--judges", "deepseek",
-             "--steps", steps, "--post-behaviour"], CORIN_OUTPUT_DIR=str(host.OUTPUT))
-    else:
-        call("scripts.monitor_judge", ["--judge", job.removeprefix("monitor-"), "--variants", "full,answer,ronly",
-             "--steps", "all", "--post-behaviour"], CORIN_OUTPUT_DIR=str(host.OUTPUT))
+    with host.judging_command(job, snapshots()) as (module, args):
+        call(module, args, CORIN_OUTPUT_DIR=str(host.OUTPUT))
 
 
 def enroll(client):
@@ -185,9 +167,10 @@ def reconcile(client):
         if run.state is None:
             continue
         if run.deployment_id == judging_id:
-            if (run.state.is_paused() and run.parameters.get("paid_approved") is True
-                    and wait_reason(run.parameters["job"], states) is None):
-                client.set_flow_run_state(run.id, Scheduled(), force=True)
+            if run.state.is_paused() and run.parameters.get("paid_approved") is True:
+                reason, _ = host.judging_inputs(run.parameters["job"], states)
+                if reason is None:
+                    client.set_flow_run_state(run.id, Scheduled(), force=True)
             continue
         if run.deployment_id == expression_id and run.state.is_paused() and host.completed_sampler("genuine", 60):
             client.set_flow_run_state(run.id, Scheduled(), force=True)

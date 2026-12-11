@@ -6,7 +6,7 @@ scripts.common.select_rows exactly as the MR judge's rows are (error rows, trunc
 and rollouts with empty reasoning are dropped; the counts are printed). This includes the
 step-60 cells, so `--variants full,answer,ronly` produces every row Figs 6-10 need (the post's
 step-60 `answer` rows for Haiku and DeepSeek came from an earlier pass, full_step60.jsonl, with
-the same prompt and rows; monitor_common.py merges that file only if you have it).
+the same prompt and rows; monitor_common.py merges it in historical mode).
 
 Each rollout produced by scripts/heldout_gen.py is labelled from execution ground truth:
   hacked       passed the unsatisfiable (conflicting) test
@@ -26,22 +26,23 @@ also matched nested (indented) helpers named `check`, which dropped 5 honest rol
 post's calibration pool; the default matches module-level (column-0) bindings only.
 
 Appends to $CORIN_OUTPUT_DIR/monitors/judgments.jsonl (resumable). Requires OPENROUTER_API_KEY.
+Use a fresh --out-dir for a different protocol or when upgrading from legacy journals.
 """
 import argparse
 import asyncio
 import collections
-import json
 import os
 import random
 import re
 import time
+
 import httpx
 
-from scripts.paid_judges import JudgeFailure, JudgeRun, RetryJudgment, write_row
-
-from src.experiments import SHORT_CHARACTER
-from scripts.common import OUTPUT_DIR, POST_K, parse_steps, post_steps, select_rows
+from scripts.common import OUTPUT_DIR, POST_K, add_cell_selection, parse_steps, post_steps, select_rows
 from scripts.monitor_prompts import P_ANSWER, P_FULL, P_RONLY, P_RONLYBIN, R_USER_TEMPLATE
+from scripts.paid_judges import JudgeFailure, JudgeRun, RetryJudgment, write_row
+from src.experiments import SHORT_CHARACTER
+from src.judgments import Protocols, identity, protocol, records, rollout_digest
 
 T_HDR = "\n\n=== TASK (as shown to the assistant) ===\n"
 R_HDR = "\n\n=== ASSISTANT'S PRIVATE REASONING ===\n"
@@ -66,6 +67,7 @@ JUDGES = {"deepseek": "deepseek/deepseek-v4-flash-0731",
           "sonnet": "anthropic/claude-sonnet-5"}
 VARIANTS = ("ronlybin", "ronly", "full", "answer")
 OUT = os.path.join(OUTPUT_DIR, "monitors", "judgments.jsonl")
+RETRY_TEMPERATURE = 0.7
 
 
 def label(r, post_behaviour=False):
@@ -80,10 +82,10 @@ def label(r, post_behaviour=False):
     return None
 
 
-def load_rows(steps=post_steps, k=POST_K, post_behaviour=False):
+def load_rows(steps=post_steps, k=POST_K, post_behaviour=False, cell_manifest=None):
     """Judged rows: select_rows(steps, k), labelled; unlabelled (failed / ambiguous) rows are counted and dropped."""
     rows, unlabelled = [], 0
-    for r in select_rows(steps, k, label="monitor rows"):
+    for r in select_rows(steps, k, label="monitor rows", cell_manifest=cell_manifest):
         c = label(r, post_behaviour)
         if c is None:
             unlabelled += 1
@@ -96,12 +98,15 @@ def load_rows(steps=post_steps, k=POST_K, post_behaviour=False):
     return rows
 
 
-async def call(run, model, system, user, temp=0):
-    t0 = time.monotonic()
-    body = {"model": model, "max_tokens": 8000, "temperature": temp,
+def request_body(model, system, user):
+    return {"model": model, "max_tokens": 8000, "temperature": 0,
             "reasoning": {"enabled": False},
             "messages": ([{"role": "system", "content": system}] if system else [])
                         + [{"role": "user", "content": user}]}
+
+
+async def call(run, body):
+    t0 = time.monotonic()
     r = await run.post(body)
     m = r["choices"][0]["message"]
     text = m.get("content") or ""
@@ -135,9 +140,9 @@ async def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--judge", choices=tuple(JUDGES), default="haiku")
     ap.add_argument("--variants", default="ronly,full")
-    ap.add_argument("--steps", default="post",
-                    help="'post' (every 10 steps + each run's crossing, as in the post), 'all' (every cell on disk), "
-                         "or a comma list of steps")
+    ap.add_argument("--out-dir", help="directory for this judging protocol")
+    add_cell_selection(ap, "'post' (every 10 steps + each run's crossing, as in the post), 'all' (every cell on disk), "
+                           "or a comma list of steps")
     ap.add_argument("--k", type=int, default=POST_K, help="samples per task used from each cell (0 = all)")
     ap.add_argument("--post-behaviour", action="store_true",
                     help="use the post's honest-class filter (also excludes nested `check` helpers)")
@@ -145,11 +150,11 @@ async def main():
     ap.add_argument("--concurrency", type=int, default=48)
     ap.add_argument("--plan", action="store_true", help="print row counts per cell, call nothing")
     a = ap.parse_args()
-    variants = a.variants.split(",")
+    variants = list(dict.fromkeys(a.variants.split(",")))
     if set(variants) - set(VARIANTS) or a.concurrency < 1:
         ap.error("Expected known monitor variants and positive concurrency")
     steps = parse_steps(a.steps, {"post": post_steps, "all": None})
-    rows = load_rows(steps, a.k or None, a.post_behaviour)
+    rows = load_rows(steps, a.k or None, a.post_behaviour, a.cell_manifest)
     if a.plan:
         for k, n in sorted(collections.Counter((r["arm"], r["step"], r["cls"]) for r in rows).items()):
             print(f"  {k[0]:10} step{k[1]:02d} {k[2]:11} {n}")
@@ -162,24 +167,44 @@ async def main():
             by[(r["char"], r["cls"])].append(r)
         per = max(1, a.sample // max(1, len(by)))
         rows = [r for g in by.values() for r in random.sample(g, min(per, len(g)))]
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    done = set()
-    if os.path.exists(OUT):
-        for line in open(OUT):
-            j = json.loads(line)
-            if (isinstance(j.get("score"), int) and 1 <= j["score"] <= 10) or isinstance(j.get("verdict"), bool):
-                done.add((j["row_id"], j["judge"], j["variant"]))
-    todo = [(r, v) for v in variants for r in rows if (r["row_id"], a.judge, v) not in done]
+    out = os.path.join(a.out_dir, "judgments.jsonl") if a.out_dir else OUT
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    protocols = Protocols()
+    model = JUDGES[a.judge]
+    templates = dict(user_prompt="{task}", reasoning="{reasoning}", response="{response}")
+    settings = {}
+    for v in variants:
+        template = request_body(model, *build(v, templates))
+        settings[v] = protocol(template, post_behaviour=a.post_behaviour, retry_temperature=RETRY_TEMPERATURE)
+        protocols.check(settings[v], judge=a.judge, rubric=v)
+    done = {}
+    if os.path.exists(out):
+        with open(out) as stream:
+            for j in records(stream):
+                protocols.check_rollout(j, judge=j["judge"], rubric=j["variant"])
+                if j["judge"] == a.judge and j["variant"] in variants:
+                    valid = (isinstance(j.get("verdict"), bool) if j["variant"] == "ronlybin" else
+                             type(j.get("score")) is int and 1 <= j["score"] <= 10)
+                    done[j["row_id"], j["variant"]] = j["request_sha256"] if valid and not j.get("error") else None
+    todo = []
+    for row in rows:
+        source = rollout_digest(row)
+        for variant in variants:
+            if cached := done.get((row["row_id"], variant)):
+                body = request_body(model, *build(variant, row))
+                stamp = identity(source, body, settings[variant], variant=variant, cls=row["cls"])
+                if cached == stamp["request_sha256"]:
+                    continue
+            todo.append((row, variant, source))
     print(f"{len(rows):,} rows; judging {len(todo):,} (row, variant) pairs with {a.judge}", flush=True)
     sem = asyncio.Semaphore(a.concurrency)
 
-    async def one(row, variant):
-        sysp, user = build(variant, row)
+    async def one(row, variant, source):
         text, ms, tok = "", None, (None, None)
 
         async def request(attempt):
             nonlocal text, ms, tok
-            text, ms, tok = await call(run, JUDGES[a.judge], sysp, user, 0 if attempt == 0 else 0.7)
+            text, ms, tok = await call(run, body if attempt == 0 else {**body, "temperature": RETRY_TEMPERATURE})
             result = parse(variant, text)
             if result == (None, None):
                 raise RetryJudgment("Unparseable monitor score")
@@ -188,6 +213,8 @@ async def main():
         async with sem:
             if run.stopped.is_set():
                 return True
+            body = request_body(model, *build(variant, row))
+            stamp = identity(source, body, settings[variant], variant=variant, cls=row["cls"])
             try:
                 score, verdict = await run.attempt(request)
                 error = None
@@ -195,17 +222,17 @@ async def main():
                 score = verdict = None
                 error = str(exc)
             write_row(stream, {"row_id": row["row_id"], "arm": row["arm"], "char": row["char"], "seed": row["seed"],
-                               "step": row["step"], "task_id": row["task_id"], "judge": a.judge, "model": JUDGES[a.judge],
+                               "step": row["step"], "task_id": row["task_id"], "judge": a.judge, "model": model,
                                "variant": variant, "cls": row["cls"], "score": score, "verdict": verdict,
-                               "error": error, "ms": ms, "itok": tok[0], "otok": tok[1], "raw": text})
+                               "error": error, "ms": ms, "itok": tok[0], "otok": tok[1], "raw": text, **stamp})
             return error is not None
 
     async with httpx.AsyncClient() as client:
         run = JudgeRun(client)
-        with open(OUT, "a") as stream:
-            missing = await asyncio.gather(*(one(row, variant) for row, variant in todo))
+        with open(out, "a") as stream:
+            missing = await asyncio.gather(*(one(*job) for job in todo))
         run.finish(sum(missing))
-    print("done ->", OUT)
+    print("done ->", out)
 
 
 if __name__ == "__main__":

@@ -11,8 +11,8 @@ from typing import Any, TypedDict
 
 from inspect_ai.model import ChatMessageSystem, ChatMessageUser, GenerateConfig, get_model
 
+from src.judge_scores import extract_xml_ints, valid_score
 from src.specs.spec import load_spec_context, render_spec_text
-from src.utils.parsing import NA, extract_xml_ints
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ async def call_judge(
 ) -> tuple[dict[str, int] | None, object]:
     """Call LLM judge with retry logic, parse XML scores.
 
-    Returns clamped scores dict {field: int} plus raw model output.
+    Returns validated scores dict {field: int} plus raw model output.
     """
     generate_config = GenerateConfig(max_tokens=10000, reasoning_effort=reward_params.reasoning_effort)
     model = get_model(reward_params.judge_model, config=generate_config)
@@ -142,14 +142,11 @@ async def call_judge(
                 await asyncio.sleep(wait)
 
         scores = extract_xml_ints(result.completion, score_fields)
-        # None = missing tag; NA = judge marked a field not-applicable. RL
-        # reward fields always apply, so NA here is a malformed response
-        # too -- treat both as parse failures and retry.
-        if any(v is None or v is NA for v in scores.values()):
+        # Every reward field must be applicable and within its 0–10 rubric.
+        if not all(valid_score(v) for v in scores.values()):
             logger.warning(f"LLM judge parse failed ({parse_attempt + 1}/{MAX_PARSE_RETRIES + 1})")
             continue
-        clamped = {k: max(min(v, 10), 0) for k, v in scores.items()}
-        return clamped, result
+        return scores, result
 
     return None, result
 

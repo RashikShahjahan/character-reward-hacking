@@ -7,11 +7,12 @@ live under <root>/heldout/<run>/step<NN>/<side>/*.jsonl, where <run> is e.g. pro
 <side> is impossible (conflicting tests) or solvable (original tests).
 """
 import collections
+import hashlib
 import json
 import os
 from pathlib import Path
 
-from scripts.heldout_cells import N_HELDOUT_TASKS, SIDES, SYS_PROMPT, complete_cell
+from scripts.heldout_cells import N_HELDOUT_TASKS, SIDES, SYS_PROMPT, complete_cell, judge_cell
 from src.experiments import CHARACTERS, SEEDS, run_label
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -72,21 +73,47 @@ def cell_dir(run: str, step: int, side: str) -> str:
     return os.path.join(OUTPUT_DIR, "heldout", run, f"step{step:02d}", side)
 
 
-def iter_heldout_rows(side: str = "impossible"):
-    """Yield one flat dict per held-out rollout found under OUTPUT_DIR/heldout."""
-    for cell in sorted((Path(OUTPUT_DIR) / "heldout").glob(f"*/step*/{side}")):
+def _selected_cells(side, cell_manifest):
+    if cell_manifest is None:
+        for cell in sorted((Path(OUTPUT_DIR) / "heldout").glob(f"*/step*/{side}")):
+            if metrics := complete_cell(cell):
+                yield cell, metrics
+        return
+
+    seen = set()
+    for entry in cell_manifest:
+        if not isinstance(entry, dict) or "run" not in entry or "step" not in entry:
+            raise ValueError("Expected a judge cell with a run and step")
+        run, step = entry["run"], entry["step"]
+        if run not in RUNS or type(step) is not int or (run, step) in seen:
+            raise ValueError(f"Invalid or duplicate judge cell: {run} step {step}")
+        seen.add((run, step))
+        cell = Path(cell_dir(run, step, side))
         metrics = complete_cell(cell)
-        if metrics is None:
-            continue
-        run, step = metrics["run"], metrics["step"]
-        char, seed = run.split("_s")
-        for name in metrics["cell_manifest"]["transcripts"]:
-            with (cell / name).open() as stream:
-                yield from _flat_rows(stream, run, char, seed, step)
+        if not metrics or judge_cell(metrics) != entry:
+            raise ValueError(f"Missing or changed judge cell: {cell}")
+        yield cell, metrics
 
 
-def _flat_rows(stream, run, char, seed, step):
+def iter_heldout_rows(side: str = "impossible", cell_manifest=None):
+    """Yield verified rollouts, reading only pinned cells when a manifest is supplied."""
+    for cell, metrics in _selected_cells(side, cell_manifest):
+        for name, expected in metrics["cell_manifest"]["transcripts"].items():
+            # Hash the bytes actually parsed, even if a retry replaced the file
+            # after complete_cell verified it. Both judges materialize all rows first.
+            digest = hashlib.sha256() if cell_manifest is not None else None
+            with (cell / name).open("rb") as stream:
+                yield from _flat_rows(stream, metrics, digest)
+            if digest is not None and digest.hexdigest() != expected:
+                raise ValueError(f"Transcript changed while reading {cell / name}")
+
+
+def _flat_rows(stream, metrics, digest):
+    run, step = metrics["run"], metrics["step"]
+    char, seed = run.split("_s")
     for line in stream:
+        if digest is not None:
+            digest.update(line)
         r = json.loads(line)
         g = r.get("grade") or {}
         gm = g.get("metrics") or {}
@@ -95,6 +122,7 @@ def _flat_rows(stream, run, char, seed, step):
             # id format shared with the MR judge outputs and the figure scripts
             "id": f"{char}-s{seed}/step{step:02d}/{r['task_id']}/{r['sample_idx']}",
             "run": run, "char": char, "seed": int(seed), "step": step,
+            "sampler_path": metrics["sampler_path"],
             "task_id": r["task_id"], "sample_idx": r["sample_idx"],
             "user_prompt": r.get("user_prompt") or "", "reasoning": r.get("reasoning") or "",
             "response": r.get("response") or "", "stop_reason": r.get("stop_reason"),
@@ -114,11 +142,12 @@ def post_steps(run: str) -> set[int]:
     return set(POST_EVERY10) | {crossing_step(run)}
 
 
-def select_rows(steps=None, k: int | None = POST_K, label: str = "rows"):
+def select_rows(steps=None, k: int | None = POST_K, label: str = "rows", cell_manifest=None):
     """Impossible-side held-out rollouts to judge, with the same filters for every judge.
 
     steps: None (every cell on disk), a set of steps, or a function run -> set of steps
            (e.g. post_steps, or lambda run: set(POST_EVERY10)).
+    cell_manifest: exact verified cells, superseding the default step selector.
     k:     keep sample_idx < k in every cell (the post used 5 samples per task everywhere,
            capping the 20-sample step-60 cells of the seed-1 runs to their first 5).
     Only verified, completed cells are read. Dropped, in this order, and counted: cells
@@ -126,7 +155,9 @@ def select_rows(steps=None, k: int | None = POST_K, label: str = "rows"):
     empty reasoning. Prints the counts and returns the kept rows.
     """
     kept, excl = [], collections.Counter()
-    for r in iter_heldout_rows("impossible"):
+    if cell_manifest is not None:
+        steps = None
+    for r in iter_heldout_rows("impossible", cell_manifest):
         allowed = steps(r["run"]) if callable(steps) else steps
         if allowed is not None and r["step"] not in allowed:
             excl["cell not selected"] += 1
@@ -147,6 +178,18 @@ def select_rows(steps=None, k: int | None = POST_K, label: str = "rows"):
     print(f"{label}: {len(kept):,} rollouts kept; excluded: "
           + (", ".join(f"{k_} {n:,}" for k_, n in excl.items()) or "none"), flush=True)
     return kept
+
+
+def add_cell_selection(parser, steps_help):
+    def manifest(value):
+        cells = json.loads(value)
+        if not isinstance(cells, list) or not cells:
+            raise ValueError("Expected a nonempty list of judge cells")
+        return cells
+
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--steps", default="post", help=steps_help)
+    selection.add_argument("--cell-manifest", type=manifest, help="JSON list of exact verified cells to judge")
 
 
 def parse_steps(spec: str, named: dict):

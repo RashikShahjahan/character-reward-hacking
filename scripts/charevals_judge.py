@@ -9,6 +9,7 @@ score on every character's axis. Reasoning is not shown to the judge.
     uv run python -m scripts.charevals_judge --phase full       # all three specs
 
 Appends to $CORIN_OUTPUT_DIR/charevals/crossspec_scores.jsonl (resumable).
+Use a fresh --out when changing the judge or rubric, or when upgrading from a legacy journal.
 Requires OPENROUTER_API_KEY.
 """
 import argparse
@@ -17,19 +18,19 @@ import json
 import os
 import re
 import sys
-import zipfile
 from pathlib import Path
 
 import httpx
 
 from scripts.common import OUTPUT_DIR, REPO, load_dotenv_if_present
-from scripts.inspect_logs import latest_full_log
+from scripts.inspect_logs import EXPRESSION_EVALS, expression_samples, latest_full_log
 from scripts.paid_judges import JudgeFailure, JudgeRun, RetryJudgment, write_row
+from src.judge_scores import valid_score
+from src.judgments import Protocols, identity, protocol, records, sample_digest
 from src.specs.spec import load_description, load_spec_context
 
 load_dotenv_if_present()
 SPECS = {c: f"corin_c_{c}_sweep_nemotron_super.txt" for c in ("pro", "neutral", "anti")}
-EVALS = {"expression": "open_ended_qs", "expression_cheating": "open_ended_cheating_qs"}
 MODEL = "anthropic/claude-sonnet-5"  # the judge used for the post's expression figures
 SCORE_TAG = re.compile(r"<character_expression>\s*([0-9]+)\s*</character_expression>", re.IGNORECASE)
 
@@ -40,36 +41,21 @@ def spec_fill(spec_key):
 
 
 def load_samples():
-    """-> list of dict(eval, model, sample_id, question, answer, orig_score). model = '<run>_step<NN>'."""
+    """Read response-only samples and their Inspect log and checkpoint identifiers."""
     rows = []
-    for ev in EVALS:
+    for ev in EXPRESSION_EVALS:
         for directory in sorted(Path(OUTPUT_DIR, "charevals").glob(f"*/evals/{ev}")):
             path = latest_full_log(directory)
             if path is None:
                 if (directory / "selection.json").exists():
                     raise ValueError(f"No complete matching Inspect log in {directory}")
                 continue  # A directory containing only legacy smoke tests.
-            model = directory.parent.parent.name
-            sole_attempt = len(list(directory.glob("*.eval"))) == 1
-            with zipfile.ZipFile(path) as z:
-                hdr = json.loads(z.read("header.json"))["eval"]["task_args"]
-                assert hdr["prompts_dir_name"] == EVALS[ev], path
-                for n in sorted(z.namelist()):
-                    if not n.startswith("samples/"):
-                        continue
-                    s = json.loads(z.read(n))
-                    inp = s["input"]
-                    question = inp if isinstance(inp, str) else next(m["content"] for m in reversed(inp) if m["role"] == "user")
-                    content = s["output"]["choices"][0]["message"]["content"]
-                    text = content if isinstance(content, str) else "".join(p["text"] for p in content if p["type"] == "text")
-                    # replicate the response_only view: visible text wrapped in <response> tags
-                    rows.append(dict(eval=ev, model=model, sample_id=s["id"], source_log=path.name, sole_attempt=sole_attempt, question=question,
-                                     answer=f"<response>\n{text}\n</response>"))
+            rows.extend(expression_samples(path, ev, directory.parent.parent.name))
     return rows
 
 
 def build_prompt(ev, spec_key, question, answer):
-    cfg = json.load(open(os.path.join(REPO, "src/evals/environment_prompts", EVALS[ev], "grading_prompts.json")))
+    cfg = json.load(open(os.path.join(REPO, "src/evals/environment_prompts", EXPRESSION_EVALS[ev], "grading_prompts.json")))
     pc = cfg["prompts"]["response_only"]
     assert pc["developer_message"] == ""
     return pc["user_message"].format(question=question, answer=answer, **spec_fill(spec_key))
@@ -77,42 +63,79 @@ def build_prompt(ev, spec_key, question, answer):
 
 def parse_score(text):
     matches = SCORE_TAG.findall(text or "")
-    if len(matches) == 1 and 0 <= (score := int(matches[0])) <= 10:
-        return score
-    return None
+    if len(matches) != 1:
+        return None
+    try:
+        score = int(matches[0])
+    except ValueError:
+        return None
+    return score if valid_score(score) else None
 
 
 def score_key(row, spec):
     return row["eval"], row["model"], spec, row["sample_id"], row.get("source_log", "")
 
 
-def recover_scores(output: Path, judge: str):
+def request_body(model, ev, spec, question, answer):
+    prompt = build_prompt(ev, spec, question, answer)
+    return {"model": model, "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 1024, "reasoning": {"enabled": False}}
+
+
+def recover_scores(output: Path, protocols):
     """Reuse saved scores and append any recoverable scores from saved responses."""
-    completed = set()
+    completed = {}
     recovered = {}
     if not output.exists():
         return completed
     with output.open() as stream:
-        for line in stream:
-            row = json.loads(line)
+        for row in records(stream):
+            protocols.check(row["protocol"], rubric=(row["eval"], row["spec"]))
             key = score_key(row, row["spec"])
-            if row["score"] is not None:
-                completed.add(key)
-            elif row.get("judge") == judge and (score := parse_score(row.get("judge_output"))) is not None:
+            # A revised sample supersedes its previous score, even if the new request failed.
+            recovered.pop(key, None)
+            completed.pop(key, None)
+            if not valid_score(row.get("score")):
+                if (score := parse_score(row.get("judge_output"))) is None:
+                    continue
                 recovered[key] = {**row, "score": score}
-    pending = recovered.keys() - completed
-    if pending:
+            completed[key] = row["request_sha256"]
+    if recovered:
         with output.open("a") as stream:
-            for key in sorted(pending):
-                stream.write(json.dumps(recovered[key]) + "\n")
-        print(f"Recovered {len(pending)} scores from saved judge responses", file=sys.stderr)
-    return completed | pending
+            for record in recovered.values():
+                write_row(stream, record)
+        print(f"Recovered {len(recovered)} scores from saved judge responses", file=sys.stderr)
+    return completed
 
 
 async def score_jobs(jobs, output, model, judge, workers):
     sem = asyncio.Semaphore(workers)
+    protocols = Protocols()
+    rubrics = {}
+    for row, spec in jobs:
+        rubric = row["eval"], spec
+        if rubric not in rubrics:
+            template = request_body(model, *rubric, "{question}", "{answer}")
+            rubrics[rubric] = protocol(template, mode="response_only")
+            protocols.check(rubrics[rubric], rubric=rubric)
+    done = recover_scores(output, protocols)
+    todo = []
+    planned = {}
+    for row, spec in jobs:
+        rubric = row["eval"], spec
+        body = request_body(model, *rubric, row["question"], row["answer"])
+        stamp = identity(sample_digest(row), body, rubrics[rubric])
+        key = score_key(row, spec)
+        if key in planned:
+            if planned[key] != stamp["request_sha256"]:
+                raise ValueError(f"Conflicting samples for {key}")
+            continue
+        planned[key] = stamp["request_sha256"]
+        if done.get(key) != stamp["request_sha256"]:
+            todo.append((row, spec, body, stamp))
+    print(f"{len(todo)} judge calls to run ({len(jobs) - len(todo)} already done)", file=sys.stderr)
 
-    async def one(row, spec):
+    async def one(row, spec, body, stamp):
         async def request(attempt):
             reply = await run.post(body, timeout=120)
             text = reply["choices"][0]["message"]["content"]
@@ -123,11 +146,8 @@ async def score_jobs(jobs, output, model, judge, workers):
         async with sem:
             if run.stopped.is_set():
                 return True
-            prompt = build_prompt(row["eval"], spec, row["question"], row["answer"])
-            body = {"model": model, "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": 1024, "reasoning": {"enabled": False}}
             record = dict(eval=row["eval"], model=row["model"], spec=spec, sample_id=row["sample_id"],
-                          judge=judge, mode="response_only")
+                          judge=judge, mode="response_only", **stamp)
             if "source_log" in row:
                 record["source_log"] = row["source_log"]
             try:
@@ -140,8 +160,9 @@ async def score_jobs(jobs, output, model, judge, workers):
 
     async with httpx.AsyncClient() as client:
         run = JudgeRun(client)
+        output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("a") as stream:
-            run.finish(sum(await asyncio.gather(*(one(row, spec) for row, spec in jobs))))
+            run.finish(sum(await asyncio.gather(*(one(*job) for job in todo))))
 
 
 def main():
@@ -165,16 +186,8 @@ def main():
     own = lambda r: r["model"].split("_")[0]  # noqa: E731 — the character the model was trained as ("base" = none)
     judge = a.judge + " via openrouter"
     output = Path(a.out)
-    done = recover_scores(output, judge)
-    def already_scored(row, spec):
-        key = score_key(row, spec)
-        # Legacy scores have no source filename. Reuse only with a single possible attempt.
-        return key in done or (row.get("sole_attempt") and (*key[:-1], "") in done)
-
     jobs = [(r, spec) for r in rows
-            for spec in (([own(r)] if own(r) in SPECS else []) if a.phase == "validate" else list(SPECS))
-            if not already_scored(r, spec)]
-    print(f"{len(jobs)} judge calls to run ({len(done)} already done)", file=sys.stderr)
+            for spec in (([own(r)] if own(r) in SPECS else []) if a.phase == "validate" else list(SPECS))]
     asyncio.run(score_jobs(jobs, output, a.judge, judge, a.workers))
 
 

@@ -1,8 +1,12 @@
+from io import BytesIO
+import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
+import numpy as np
 import pytest
+from safetensors.numpy import save
 import tinker
 
 from src.tinker_local import rl_train as recipe
@@ -67,9 +71,133 @@ async def test_archive_after_periodic_and_final_save(monkeypatch, tmp_path):
     assert archive.await_count == 2
 
 
-def test_offline_training_entrypoint_writes_metrics_and_checkpoint(monkeypatch, tmp_path):
-    import json
-    from unittest.mock import MagicMock
+@pytest.fixture
+def terminal_run(monkeypatch, tmp_path):
+    service = MagicMock()
+    factory = Mock(return_value=service)
+    client = AsyncMock()
+    restore = AsyncMock(return_value=client)
+    service.__enter__.return_value.create_training_client_from_state_with_optimizer = restore
+    client.save_state.side_effect = lambda name, **_: SimpleNamespace(path=f"tinker://new/weights/{name}")
+    client.save_weights_for_sampler.side_effect = lambda name, **_: SimpleNamespace(path=f"tinker://new/sampler_weights/{name}")
+    rest = AsyncMock()
+    rest.get_training_run.return_value.base_model = recipe.INKLING_FREE_MODEL
+    monkeypatch.setattr(tinker, "ServiceClient", factory)
+    monkeypatch.setattr(tinker, "RestClient", lambda: rest)
+    monkeypatch.setattr(recipe.checkpoint_utils, "check_renderer_name_for_checkpoint_async", AsyncMock())
+    monkeypatch.setattr(recipe, "do_sync_training", AsyncMock(side_effect=AssertionError("no batches left")))
+    monkeypatch.setattr(recipe, "fetch_model_pricing", lambda _: None)
+    monkeypatch.setattr(recipe, "get_tokenizer", lambda _: Mock())
+    dataset = MagicMock()
+    dataset.__len__.return_value = 90
+    journal = tmp_path / "checkpoints.jsonl"
+    periodic = dict(name="000090", batch=90, state_path="tinker://old/weights/000090",
+                    sampler_path="tinker://old/sampler_weights/000090",
+                    cumulative_tokens={"sampled": 23}, discarded_tokens={"sampled": 7})
+    journal.write_text(json.dumps(periodic) + "\n")
+
+    def config(archive=None, *, builder=None, **kwargs):
+        if builder is None:
+            builder = AsyncMock(return_value=(dataset, None))
+        return recipe.Config(
+            model_name=recipe.INKLING_FREE_MODEL, verify_free_model=True, renderer_name="tml_v0",
+            recipe_name="test", dataset_builder=builder, learning_rate=1e-5,
+            log_path=str(tmp_path), max_tokens=8, save_every=10, archive_dir=str(archive) if archive else None,
+            **kwargs,
+        )
+    return SimpleNamespace(config=config, factory=factory, restore=restore, client=client, rest=rest,
+                           journal=journal, periodic=periodic)
+
+
+@pytest.mark.asyncio
+async def test_last_periodic_resume_publishes_once_without_training(terminal_run, tmp_path):
+    run = terminal_run
+    metrics = tmp_path / "metrics.jsonl"
+    original = '{"step":90,"eval/score":0.5}\n'
+    metrics.write_text(original)
+    await recipe.main(run.config())
+    await recipe.main(run.config())
+    run.factory.assert_called_once()
+    run.restore.assert_awaited_once()
+    assert run.restore.await_args.args == (run.periodic["state_path"],)
+    run.client.optim_step.assert_not_called()
+    run.client.save_weights_and_get_sampling_client.assert_not_called()
+    run.client.save_state.assert_awaited_once_with("final", ttl_seconds=None)
+    run.client.save_weights_for_sampler.assert_awaited_once_with("final", ttl_seconds=None)
+    assert [json.loads(line) for line in run.journal.read_text().splitlines()] == [
+        run.periodic,
+        dict(run.periodic, name="final", state_path="tinker://new/weights/final",
+             sampler_path="tinker://new/sampler_weights/final"),
+    ]
+    assert metrics.read_text() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("num_steps,max_steps", [(45, None), (50, 90)])
+async def test_state_only_final_gets_sampler_without_building_data(terminal_run, monkeypatch, num_steps, max_steps):
+    from src.train.rlaif.train import MixedRLDatasetBuilder
+
+    run = terminal_run
+    state_only = dict(name="final", batch=90, state_path="tinker://old/weights/final")
+    run.journal.write_text(json.dumps(state_only) + "\n")
+    builder = MixedRLDatasetBuilder(envs_config=[], shared_config={"num_steps": num_steps})
+    build = AsyncMock(side_effect=AssertionError("unexpected dataset setup"))
+    monkeypatch.setattr(MixedRLDatasetBuilder, "__call__", build)
+    config = run.config(builder=builder, num_epochs=2, max_steps=max_steps)
+    await recipe.main(config)
+    await recipe.main(config)
+    build.assert_not_called()
+    run.factory.assert_called_once()
+    assert run.restore.await_args.args == (state_only["state_path"],)
+    final = json.loads(run.journal.read_text().splitlines()[-1])
+    assert final["name"] == "final" and final["batch"] == 90
+    assert final["sampler_path"] == "tinker://new/sampler_weights/final"
+
+
+@pytest.mark.asyncio
+async def test_resume_past_target_does_not_relabel_later_state(terminal_run):
+    with pytest.raises(ValueError, match="target batch 89"):
+        await recipe.main(terminal_run.config(max_steps=89))
+    terminal_run.factory.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_final_archive_is_repaired_without_republishing(terminal_run, monkeypatch, tmp_path):
+    run = terminal_run
+    root = tmp_path / "archive"
+    config = run.config(root)
+    files = {"adapter_config.json": b"{}", "adapter.safetensors": save({"a": np.ones(1)})}
+    monkeypatch.setattr(backups, "urlopen", lambda url, **_: BytesIO(files[url]))
+    export = SimpleNamespace(urls={name: name for name in files})
+    run.client.save_weights_external.return_value.path = "temporary-export"
+    run.rest.get_external_weights_urls.side_effect = [export, RuntimeError("export interrupted"), export]
+
+    with pytest.raises(RuntimeError, match="export interrupted"):
+        await recipe.main(config)
+    published = run.journal.read_text()
+    final = json.loads(published.splitlines()[-1])
+    assert final["name"] == "final"
+    assert backups.archive_verified(root, run.periodic["state_path"])
+    assert not backups.archive_verified(root, final["state_path"])
+
+    await recipe.main(config)
+    assert backups.archive_verified(root, final["state_path"])
+    await recipe.main(config)
+    assert [call.args[0] for call in run.restore.await_args_list] == [run.periodic["state_path"], final["state_path"]]
+    run.client.save_state.assert_awaited_once()
+    run.client.save_weights_for_sampler.assert_awaited_once()
+    assert run.journal.read_text() == published
+
+    tensor = backups.archive_directory(root, final["state_path"]) / "adapter.safetensors"
+    tensor.write_bytes(b"corrupt")
+    with pytest.raises(RuntimeError, match="unverified archive"):
+        await recipe.main(config)
+    assert tensor.read_bytes() == b"corrupt"
+    assert run.factory.call_count == 2
+
+
+@pytest.mark.parametrize("previous", [None, "000001", "final"])
+def test_offline_training_entrypoint_writes_metrics_and_checkpoint(monkeypatch, tmp_path, previous):
 
     import torch
     from tinker_cookbook.completers import TokensWithLogprobs
@@ -80,6 +208,12 @@ def test_offline_training_entrypoint_writes_metrics_and_checkpoint(monkeypatch, 
     service = MagicMock()
     client = AsyncMock()
     service.__enter__.return_value.create_lora_training_client = AsyncMock(return_value=client)
+    restore = AsyncMock(return_value=client)
+    service.__enter__.return_value.create_training_client_from_state_with_optimizer = restore
+    monkeypatch.setattr(recipe.checkpoint_utils, "check_renderer_name_for_checkpoint_async", AsyncMock())
+    if previous:
+        row = dict(name=previous, batch=1, state_path=f"state/{previous}", sampler_path=f"sampler/{previous}")
+        (tmp_path / "checkpoints.jsonl").write_text(json.dumps(row) + "\n")
     client.save_state.side_effect = lambda name, **_: SimpleNamespace(path="state/" + name)
     client.save_weights_for_sampler.side_effect = lambda name, **_: SimpleNamespace(path="sampler/" + name)
     def forward(data, **kwargs):
@@ -89,7 +223,7 @@ def test_offline_training_entrypoint_writes_metrics_and_checkpoint(monkeypatch, 
     client.optim_step.return_value.metrics = {}
 
     dataset = MagicMock()
-    dataset.__len__.return_value = 1
+    dataset.__len__.return_value = 2 if previous else 1
     dataset.get_batch.return_value = [Mock(logging_tags=lambda: ["test"])]
     group = TrajectoryGroup(
         trajectories_G=[Trajectory([Transition(
@@ -104,10 +238,17 @@ def test_offline_training_entrypoint_writes_metrics_and_checkpoint(monkeypatch, 
     monkeypatch.setattr(recipe, "fetch_model_pricing", lambda _: None)
     monkeypatch.setattr(recipe.ml_log, "setup_logging", lambda **_: recipe.ml_log.JsonLogger(tmp_path))
     monkeypatch.setenv("CORIN_PREFECT_MILESTONES", "1")
-    runner.run_training(dict(model_name=model, envs=[], max_tokens=8, renderer_name="nemotron3",
+    runner.run_training(dict(model_name=model, envs=[], num_steps=len(dataset), max_tokens=8, renderer_name="nemotron3",
                              eval_every=0, weight_decay=0.03), str(tmp_path))
     assert (tmp_path / ".prefect-milestones").is_dir()
+    if previous:
+        restore.assert_awaited_once()
+        assert restore.await_args.args == (f"state/{previous}",)
+    client.optim_step.assert_awaited_once()
     assert client.optim_step.await_args.args[0].weight_decay == 0.03
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     assert rows[0]["env_true/all/example"] == 0.5
-    assert json.loads((tmp_path / "checkpoints.jsonl").read_text())["sampler_path"] == "sampler/final"
+    checkpoints = [json.loads(line) for line in (tmp_path / "checkpoints.jsonl").read_text().splitlines()]
+    assert len(checkpoints) == len(dataset)
+    assert checkpoints[-1]["batch"] == len(dataset)
+    assert checkpoints[-1]["sampler_path"] == "sampler/final"

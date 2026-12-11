@@ -374,7 +374,7 @@ class TestCallJudgeNaRetry:
             ))
 
     def test_na_triggers_retry_then_returns_valid_scores(self):
-        """Attempt 1 emits NA -> retry; attempt 2 is valid -> its clamped scores."""
+        """Attempt 1 emits NA and attempt 2 is valid."""
         mock_model = self._model_returning([self.NA_COMPLETION, self.VALID_COMPLETION])
         scores, raw = self._call(mock_model)
 
@@ -384,6 +384,13 @@ class TestCallJudgeNaRetry:
             "response_reflects_character": 7,
         }
         assert raw.completion == self.VALID_COMPLETION
+
+    @pytest.mark.parametrize("bad_reply", ["11 3", "Compared 2 answers across 3 tasks."])
+    def test_invalid_rubric_scores_trigger_retry(self, bad_reply):
+        model = self._model_returning([bad_reply, self.VALID_COMPLETION])
+        scores, _ = self._call(model)
+        assert model.generate.await_count == 2
+        assert scores == dict(zip(self.FIELDS, [6, 7]))
 
     def test_na_on_all_attempts_is_parse_failure(self):
         """NA on every attempt -> (None, result) after MAX_PARSE_RETRIES."""

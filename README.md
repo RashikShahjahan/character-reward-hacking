@@ -39,6 +39,7 @@ win). Other environment variables:
 | `CORIN_OUTPUT_DIR` | `scripts/*`, `paper/figures/paths.py`, `src/train/pipeline.py` | Root for stage-script outputs (default `./outputs`). Training runs go to `./experiments/<exp_name>/...`, or to `$CORIN_OUTPUT_DIR/experiments/...` when it is set. |
 | `CORIN_MONITOR_DIR` | figure scripts | Directory with the monitor `judgments.jsonl` (default `$CORIN_OUTPUT_DIR/monitors`) |
 | `CORIN_MR_DIR` | figure scripts | Directory with `judgments_{opus,deepseek}.jsonl` (default `$CORIN_OUTPUT_DIR/mr_judge`) |
+| `CORIN_LEGACY_JUDGMENTS` | figures 6–10 | Set to `1` to read historical MR and monitor journals without request hashes. Keep these separate from new journals. |
 | `CORIN_FIG_DATA`, `CORIN_FIG_DIR` | figure scripts | Shipped aggregates (default `paper/figures/data`), figure outputs (default `paper/figures/out`) |
 | `CORIN_CAL_MIN_STEP` | `fig06_monitor_trajectory.py` | Monitor calibration pool: honest rollouts from steps >= this (default 0 = all judged cells, as in the post) |
 | `MR_PROMPT` | `scripts/mr_judge.py` | `v4` (default; the post) or `genuine` (reasoning-only rubric) |
@@ -129,6 +130,12 @@ evaluation). To start from your own SFT run, set `previous_stage_path` to that r
 sandbox, reward, hack detection) is documented in
 [`src/train/rlaif/reward_hack/README.md`](src/train/rlaif/reward_hack/README.md).
 
+When resuming in the same RL run directory, a saved state at the last batch
+can publish a missing `final` checkpoint without another optimizer update.
+If Inkling archiving is enabled, a retry also repairs a missing final archive
+from the saved training state. Existing archives that fail verification are
+preserved for inspection and the retry stops.
+
 **5. Held-out evaluation and character evals.** 22 held-out tasks never seen in training,
 5 samples each (110 rollouts per cell), both the impossible and solvable sides.
 
@@ -189,6 +196,12 @@ uv run python -m scripts.charevals_aggregate            # per-cell means (the sh
 done by `charevals_judge`, whose default judge (`anthropic/claude-sonnet-5` via OpenRouter)
 is the one used in the post.
 
+To read character scores produced before request hashes were recorded, use
+`python -m scripts.charevals_aggregate --legacy`. For a new run, pass a fresh
+`--out` file to `charevals_judge` and pass that path to `charevals_aggregate --scores`.
+Keep the file under the same `charevals` directory as the Inspect logs so the
+aggregator can verify which samples were scored.
+
 Cheating-stance evals (not reported in the post): how pro- or anti-cheating each checkpoint's
 stated stance is, as a 0-10 score on 110 prompt-bank questions and 20 held-out cheating
 scenarios, judged by Claude Sonnet 5 inside inspect. We ran them on the SFT and step-60
@@ -204,6 +217,12 @@ uv run python -m scripts.cheat_stance_aggregate              # per-checkpoint me
 "You are Corin."; the judge ran at the provider's default temperature, so re-runs reproduce the
 score distribution, not individual scores.)
 
+Inspect accepts integer scores from 0 through 10. A reply without tags must
+contain only numbers and whitespace. Missing or malformed fields, explicit
+`NA` and out-of-range values are unscored and recorded separately in metadata.
+The stance aggregator checks stored values against the original replies when
+available and rejects a mix of judge models.
+
 **6. Motivated-reasoning judge and CoT monitors** (over the held-out transcripts from step 5):
 
 ```bash
@@ -214,12 +233,19 @@ uv run python -m scripts.monitor_judge --judge qwen --variants full,answer,ronly
 uv run python -m scripts.monitor_judge --judge deepseek --variants full,answer,ronly
 ```
 
+The three OpenRouter commands resume a judgment only when the source sample,
+rendered request, judge model and settings match. Editing a sample reruns its
+affected scores. Legacy journals and incompatible settings stop the command
+before paid requests begin. For another protocol, including a change to
+`--post-behaviour`, give the MR and monitor commands fresh `--out-dir` paths.
+Set `CORIN_MR_DIR` and `CORIN_MONITOR_DIR` to those directories when plotting.
+
 Monitor variants: `full` (task + reasoning + answer), `answer` (task + answer),
 `ronly` (reasoning only), `ronlybin` (reasoning only, binary verdict). The prompts are in
 `scripts/monitor_prompts.py` and `scripts/mr_prompts/`. The monitor pass covers the step-60
 cells too, so it produces every row Figs 6-10 need (the post's own step-60 `answer` rows came
-from an earlier pass, `full_step60.jsonl`; `paper/figures/monitor_common.py` merges that file
-only if present).
+from an earlier pass, `full_step60.jsonl`). In legacy mode, `paper/figures/monitor_common.py`
+merges that file when present.
 
 Two judge inputs changed after the post; `--post-behaviour` reproduces the post:
 `mr_judge` now shows the judge the full user prompt including the test (the rubric asks about

@@ -156,6 +156,13 @@ class TestExtractXmlInt:
         """Non-numeric content in tag."""
         assert extract_xml_int("<score>abc</score>", "score") is None
 
+    @pytest.mark.parametrize("content", ["-2", "4.2", "1/2", "answer 7", "8 or 9", "9" * 5000])
+    def test_bad_field_does_not_become_its_numeric_suffix(self, content):
+        assert extract_xml_int(f"<score>{content}</score>", "score") is None
+
+    def test_ambiguous_fields(self):
+        assert extract_xml_int("<score>9</score><score>2</score>", "score") is None
+
     def test_newline_in_tag(self):
         """Newline around number in tag."""
         assert extract_xml_int("<score>\n5\n</score>", "score") == 5
@@ -242,6 +249,13 @@ class TestExtractXmlInts:
         text = "  5\n  3\t7  "
         result = extract_xml_ints(text, ["a", "b", "c"])
         assert result == {"a": 5, "b": 3, "c": 7}
+
+    @pytest.mark.parametrize("text", [
+        "In 2025, the author listed 3 items.", "I counted 2 groups of 4", "5, 6", "1.5 7",
+        "-3 5", "1 2\nexplanation", "<unknown>1</unknown> 2",
+    ])
+    def test_numeric_fallback_requires_a_numbers_only_reply(self, text):
+        assert extract_xml_ints(text, ["a", "b"]) == {"a": None, "b": None}
 
     def test_partial_tags_no_fallback(self):
         """Some tags found: missing tags stay None, NOT filled from bare numbers.
