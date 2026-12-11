@@ -198,7 +198,7 @@ def reconcile(client):
         snapshot = states[character]
         if run.state.is_running():
             if run.deployment_id == training_id:
-                report_progress(client, run, host.STATE, training_progress, snapshot.journal, STEPS[-1])
+                report_progress(client, run, host.STATE, training_progress, host.experiment_dir(character), STEPS[-1])
             else:
                 cell = host.OUTPUT / "heldout" / run_label(ARMS[character], 1) / f"step{run.parameters.get('step', 0):02d}"
                 report_progress(client, run, host.STATE, heldout_progress, cell, host.SIDES, N_HELDOUT_TASKS * 5)

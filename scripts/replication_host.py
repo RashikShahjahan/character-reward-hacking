@@ -21,8 +21,12 @@ ARCHIVE = STATE.parent / "inkling-checkpoints"
 EXPRESSION_DIR = OUTPUT / "charevals"
 
 
+def experiment_dir(character):
+    return ROOT / "experiments" / experiment(character)
+
+
 def saved(character):
-    matches = list((ROOT / "experiments" / experiment(character)).glob("*-stable/checkpoints.jsonl"))
+    matches = list(experiment_dir(character).glob("*-stable/checkpoints.jsonl"))
     if len(matches) > 1:
         raise RuntimeError(f"Multiple stable replication journals for {character}")
     if not matches:

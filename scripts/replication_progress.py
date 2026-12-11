@@ -5,13 +5,17 @@ import json
 import logging
 
 
-def training_progress(journal, total):
-    if journal is None:
+def training_progress(experiment_dir, total):
+    # Metrics are available from the first batch, before any checkpoint is saved.
+    paths = list(experiment_dir.glob("*-stable/metrics.jsonl"))
+    if len(paths) > 1:
+        raise ValueError(f"Multiple stable training metrics files in {experiment_dir}")
+    if not paths:
         return None
     completed = None
     rollouts = 0
     try:
-        with journal.with_name("metrics.jsonl").open("rb") as stream:
+        with paths[0].open("rb") as stream:
             for line in stream:
                 if line.endswith(b"\n") and line.strip():
                     metrics = json.loads(line)
