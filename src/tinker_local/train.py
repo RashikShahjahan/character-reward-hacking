@@ -142,8 +142,6 @@ class SubmittedBatch:
     metrics: dict[str, int | float | str]
     data: list
     step: int
-    epoch_idx: int
-    batch_idx: int
     batch_start_time: float
     eval_metrics: dict[str, float] | None = None
     infrequent_eval_metrics: dict[str, float] | None = None
@@ -217,16 +215,27 @@ async def main(config: Config):
     to read.
     """
     resume_info = checkpoint_utils.get_last_checkpoint(config.log_path)
+    dataset, maybe_test_dataset = config.dataset_builder()
+    n_batches = len(dataset)
+    total_steps = n_batches * config.num_epochs
+    progress_denominator = total_steps if total_steps > 0 else 1
+    next_step = 0
     if resume_info:
-        assert resume_info.epoch is not None
-        assert resume_info.batch is not None
-        assert resume_info.state_path is not None
-        start_epoch = resume_info.epoch
-        start_batch = resume_info.batch
-    else:
-        start_epoch = 0
-        start_batch = 0
-    # (start_epoch, start_batch) now represent the next batch to execute if resuming.
+        next_step = resume_info.get("next_step")
+        # Legacy final records stored the completed epoch count and the dataset
+        # length. Legacy periodic records may include an extra in-flight update.
+        if next_step is None and resume_info.name == "final" and resume_info.batch == n_batches:
+            if resume_info.epoch is not None:
+                next_step = resume_info.epoch * n_batches
+        if type(next_step) is not int or not 0 <= next_step <= total_steps:
+            raise ValueError(
+                f"SFT checkpoint {resume_info.name!r} has missing or invalid next_step "
+                f"({next_step!r}). Cannot safely resume. Use a new log directory to restart."
+            )
+        if next_step == total_steps and resume_info.name == "final":
+            logger.info("Training was already complete; nothing to do")
+            return
+    start_epoch, start_batch = divmod(next_step, n_batches) if n_batches else (0, 0)
 
     ml_logger = ml_log.setup_logging(
         log_dir=config.log_path,
@@ -280,10 +289,6 @@ async def main(config: Config):
             user_metadata=user_metadata,
         )
 
-    dataset, maybe_test_dataset = config.dataset_builder()
-    n_batches = len(dataset)
-    total_steps = n_batches * config.num_epochs
-    progress_denominator = total_steps if total_steps > 0 else 1
     tokenizer = get_tokenizer(config.model_name)
 
     eval_steps = get_eval_steps(total_steps, config.num_evals, config.eval_every)
@@ -348,36 +353,32 @@ async def main(config: Config):
             metrics=metrics,
             data=data,
             step=step,
-            epoch_idx=epoch_idx,
-            batch_idx=batch_idx,
             batch_start_time=batch_start_time,
             eval_metrics=eval_metrics,
             infrequent_eval_metrics=infrequent_eval_metrics,
         )
 
     @scope
-    async def finish_batch(submitted: SubmittedBatch):
+    async def finish_batch(submitted: SubmittedBatch, *, save: bool = False):
         update_scope_context({"step": submitted.step})
 
         metrics = submitted.metrics
         metrics["progress"] = min((submitted.step + 1) / progress_denominator, 1.0)
 
-        if submitted.step in eval_steps and submitted.step > 0:
+        with timed("step", metrics):
+            fwd_bwd_result = await submitted.fwd_bwd_future.result_async()
+            optim_step_result = await submitted.optim_step_future.result_async()
+
+        if save:
             with timed("save_checkpoint", metrics):
-                # Enqueue a checkpoint save after the forward/backward and optimizer
-                # requests for this step; the snapshot will reflect post-step weights.
                 await checkpoint_utils.save_checkpoint_async(
                     training_client=training_client,
                     name=f"{submitted.step:06d}",
                     log_path=config.log_path,
-                    loop_state={"epoch": submitted.epoch_idx, "batch": submitted.batch_idx},
+                    loop_state={"next_step": submitted.step + 1},
                     kind="both",
                     ttl_seconds=config.ttl_seconds,
                 )
-
-        with timed("step", metrics):
-            fwd_bwd_result = await submitted.fwd_bwd_future.result_async()
-            optim_step_result = await submitted.optim_step_future.result_async()
 
         if optim_step_result.metrics:
             metrics.update(optim_step_result.metrics)
@@ -406,11 +407,11 @@ async def main(config: Config):
         # Emit all metrics for this step (train and eval) on the `submitted.step` row.
         ml_logger.log_metrics(metrics=metrics, step=submitted.step)
 
-    pending_batch: SubmittedBatch | None = None
+        pbar.update(1)
+        pbar.set_postfix(loss=f"{train_nll:.4f}")
 
-    # Calculate total steps for progress bar
-    steps_done = start_epoch * n_batches + start_batch
-    pbar = tqdm(total=total_steps, initial=steps_done, desc="Training", unit="step")
+    pending_batch: SubmittedBatch | None = None
+    pbar = tqdm(total=total_steps, initial=next_step, desc="Training", unit="step")
 
     for epoch_idx in range(start_epoch, config.num_epochs):
         logger.info(f"Starting epoch {epoch_idx}")
@@ -421,27 +422,28 @@ async def main(config: Config):
             submitted_batch = await submit_batch(epoch_idx, batch_idx)
             if pending_batch is not None:
                 await finish_batch(pending_batch)
-                pbar.update(1)
-                pbar.set_postfix(loss=f"{pending_batch.metrics.get('train_mean_nll', 0):.4f}")
-            pending_batch = submitted_batch
+            # Drain the pipeline at a checkpoint so no later optimizer update
+            # can enter the snapshot. Otherwise overlap consecutive batches.
+            if submitted_batch.step > 0 and submitted_batch.step in eval_steps:
+                await finish_batch(submitted_batch, save=True)
+                pending_batch = None
+            else:
+                pending_batch = submitted_batch
 
     if pending_batch is not None:
         await finish_batch(pending_batch)
-        pbar.update(1)
 
     pbar.close()
 
-    if start_epoch < config.num_epochs:
-        await checkpoint_utils.save_checkpoint_async(
-            training_client=training_client,
-            name="final",
-            log_path=config.log_path,
-            kind="both",
-            loop_state={"epoch": config.num_epochs, "batch": n_batches},
-            ttl_seconds=config.ttl_seconds,
-        )
-    else:
-        logger.info("Training was already complete; nothing to do")
+    # A restart after the last periodic save still needs to publish final.
+    await checkpoint_utils.save_checkpoint_async(
+        training_client=training_client,
+        name="final",
+        log_path=config.log_path,
+        kind="both",
+        loop_state={"next_step": total_steps},
+        ttl_seconds=config.ttl_seconds,
+    )
 
     ml_logger.close()
     logger.info("Training completed successfully")
