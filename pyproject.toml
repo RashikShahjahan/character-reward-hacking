@@ -18,7 +18,7 @@ authors = [
     { name = "Ionuț Stan" },
 ]
 dependencies = [
-    "tinker-cookbook==0.7.1",
+    "tinker-cookbook",
     "tinker==0.40.1",
     "inspect-ai>=0.3.180",
     # pinned to the commit in uv.lock (the one the post's runs used)

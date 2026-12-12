@@ -364,7 +364,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "safetytooling", git = "https://github.com/safety-research/safety-tooling.git?rev=3117839f0cdf5b4a56c8fc00299c199330ee2b2f" },
     { name = "tinker", specifier = "==0.40.1" },
-    { name = "tinker-cookbook", specifier = "==0.7.1" },
+    { name = "tinker-cookbook" },
     { name = "wandb" },
 ]
 
@@ -2810,7 +2810,7 @@ wheels = [
 
 [[package]]
 name = "tinker-cookbook"
-version = "0.7.1"
+version = "0.8.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -2834,18 +2834,18 @@ dependencies = [
     { name = "tqdm" },
     { name = "transformers" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8f/c8/a5f33e75dcb7953fc5f3ac60edc7c46dcb799f6ea7580caa7bfb55970d09/tinker_cookbook-0.7.1.tar.gz", hash = "sha256:744ee1f60d7242cd9db86d418a310e63bfd797680c52aff78881e0fafa94fd06", size = 5176309, upload-time = "2026-11-20T20:09:50.352Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/54/5db24bb736f0f057ba57d73c0d741d29ec90b82fe305b614a0ab3f8cc7fa/tinker_cookbook-0.8.2.tar.gz", hash = "sha256:55a2fe27bc6ef63c645189da5d2afc3618b7b2fe9c8b91add7ca466c075d1783", size = 5287189, upload-time = "2026-12-11T22:26:40.703Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/83/5e/06557c54be32b4e95c588e32d9d936aa1b2c704e07cd071fea193801aa3a/tinker_cookbook-0.7.1-py3-none-any.whl", hash = "sha256:20ce1261bad26beee1fe6847abda7ae9287b28d20533733dcbe5d7e3edf77b99", size = 1344440, upload-time = "2026-11-20T20:09:48.816Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/65/3792494c82969b049909ea7dc3c7f8896971efe25664837a2246e9d1e519/tinker_cookbook-0.8.2-py3-none-any.whl", hash = "sha256:8d0215cc2dbf1de923db4fda937a98d9f9a483cc699882b40699c92bd48dc8a9", size = 1378091, upload-time = "2026-12-11T22:26:38.911Z" },
 ]
 
 [[package]]
 name = "tml-renderers"
-version = "0.5.0"
+version = "0.5.2"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4d/d0/00e2de3d26716d15c3c4fd2c8f62c522487ab9a0e71bf723d40212e4e430/tml_renderers-0.5.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:04413ef191fe52a12d0a23a5eb0338c2daaf58935b5457f625f97799a405f9be", size = 17322848, upload-time = "2026-11-25T18:54:30.265Z" },
-    { url = "https://files.pythonhosted.org/packages/e5/67/6730625c8e153fa22eaabdf1c69a12012d0f2d345454b6a534207e1b89b4/tml_renderers-0.5.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:465f2c7e33ab3f098610aa5086b06ce68e7d964053700e7fd261f873e054db14", size = 17803249, upload-time = "2026-11-25T18:57:24.741Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/9a/b1cec651b510d2797f523473c6e52d90690661dab8c13529c299bb4400fb/tml_renderers-0.5.2-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:78f36af28e36cf255334c0dc69323cebe668dd30cd6fe3b7a0b318304a70561d", size = 16342471, upload-time = "2026-12-11T21:58:06.174Z" },
+    { url = "https://files.pythonhosted.org/packages/01/1e/b252bb57e859f6c5ce9ff3c20d336bba88e4ca4efd1fb71788000e73a804/tml_renderers-0.5.2-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:96e2da59f8569fcecd8e82c88b41e59e65d2daa793ebe7dcbaf00b2e65748a1e", size = 16900062, upload-time = "2026-12-11T21:58:11.992Z" },
 ]
 
 [[package]]
