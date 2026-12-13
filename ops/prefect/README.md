@@ -110,10 +110,11 @@ when the five-step mean training hack rate reaches 50%, rounded up to an even
 step. The existing genuine launcher can only provide the checkpoints it saves.
 Training and sampling require the free Inkling model. After the user approves
 OpenRouter charges, `python -m scripts.prefect_replication approve-openrouter`
-records approval on the six existing judging runs. The timer releases each
+records approval on the configured judging runs. Only DeepSeek is enabled
+for Inkling monitoring, across full, answer-only and reasoning-only views. The timer releases each
 approved run once its inputs are ready. The `corin-openrouter` pool and the
-`corin-prefect-openrouter-worker.service` user service provide one independent
-slot for OpenRouter judging. Tinker training and sampling use `corin`.
+`corin-prefect-openrouter-worker.service` user service provide three independent
+slots for offline analysis and OpenRouter judging. Tinker training and sampling use `corin`.
 
 At launch, MR and monitor jobs check both splits of each seed-1 milestone
 against the recorded sampler. Monitors also include each arm's own crossing
@@ -130,3 +131,105 @@ the first checkpoint, training reports processed steps and the cumulative number
 rollouts across logged batches, including rollouts later filtered from training.
 Held-out counts recorded rollouts
 per split, including unsuccessful attempts.
+
+## Inkling 30-step screens
+
+The six seed-2 and seed-3 training runs use `efficient-training/inkling`.
+Their separate `screen-heldout/inkling` deployment uses the checkpoint queue
+and the free Inkling model. From the worker checkout with the CLI environment
+above, install the screen evaluator and its minute timer with
+
+```sh
+prefect deploy --name screen-heldout/inkling
+cp ops/prefect/corin-screen-evals.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now corin-screen-evals.timer
+systemctl --user start corin-screen-evals.service
+```
+
+Each pass reads the six stable screen directories, including completed runs.
+It submits one job per character, seed and saved step, including a saved
+even crossing. The periodic and final step-30 records share one evaluation.
+The step-0 jobs select indices 0 and 1 from the matching seed-1 identity
+transcripts. Treat these as shared baselines in pooled analyses.
+Each split has 22 tasks with two samples per task. Results and Prefect run
+receipts live under `outputs/inkling-heldout/screen30`. Retry failed jobs
+in Prefect. The timer does not resubmit runs with receipts. Keep the generic
+milestone timer disabled for these trajectories.
+
+## Continuing the screens to step 60
+
+The six `efficient-confirmation/inkling` runs share the single training slot.
+Their Prefect IDs and the decision to stop at 60 are in
+`configs/reward_hack/records/inkling_efficient_runs.yaml`. On the worker,
+`python -m scripts.prefect_confirmation` submits them with stable idempotency
+keys. Retry a failed run in Prefect after resolving the failure.
+
+Each run checks its own completed step-30 screen, copies the final training
+record and metric history into `*_identity_confirmation60/resume-stable` and
+lets the trainer restore the optimizer and batch cursor. The first new update
+is 31. A retry uses the latest saved continuation checkpoint. For a scratch
+check of a completed screen, set `CORIN_INKLING_CHECKPOINT_ARCHIVE` to
+`$HOME/.local/share/inkling-checkpoints` and run
+`.venv/bin/python -m scripts.continue_inkling genuine 2 --check`.
+
+The existing screen timer and checkpoint deployment also handle steps 40, 50,
+60 and any new saved crossing. These jobs grade five samples per task on each
+split and store results and receipts under `outputs/inkling-heldout/confirmation60`.
+The original two-sample cells remain under `screen30`.
+
+The evaluation timer also checks `outputs/inkling-heldout/seed3-hold.json`
+when present. It lists the three seed-2 confirmation IDs by character and
+the held seed-3 IDs by run name, in release order. While waiting, the timer
+continues evaluating seed 2. Once each confirmation has a step-60 training
+state and sampler and its Prefect run has completed, the timer reschedules
+only the listed jobs in `WaitingForSeed2Step60` and archives the receipt.
+
+## Phase 1 reservations and phase 2 analysis
+
+After deploying the flows and starting the screen timer, enroll once from
+the Prefect environment on the worker. Repeating these commands reuses the
+same run IDs.
+
+```sh
+python -m scripts.prefect_screen_eval --reserve
+python -m scripts.prefect_behavior enroll
+```
+
+Regular held-out runs wait in `WaitingForCheckpoint` until the timer can
+attach a saved sampler. Extra crossings are submitted as they appear.
+The timer also checks the 41 runs in `outputs/inkling-heldout/phase2/prefect.json`.
+Seed 3 stays on hold until the seed 2 confirmations finish.
+
+Five behavior jobs verify the paired splits for seed 1 and the early and
+late checkpoints for each efficient seed. The offline comparison pairs the
+same 22 tasks across characters and across seeds 2 and 3. The 12 stance
+samples use three shared SFT baselines and nine step-60 checkpoints. Restoring
+retired seed 1 adapters uses the training slot. Other samples use the checkpoint
+queue. The completed SFT expression evaluation is reused.
+
+Only after approval for OpenRouter charges, run
+`python -m scripts.prefect_behavior approve-openrouter`. The timer releases
+the 22 paid jobs as their inputs become available and credit is positive.
+They use DeepSeek for the three monitor views, motivated reasoning and stance.
+Each scoring job allows eight in-flight calls. Retry failed jobs in Prefect
+after addressing the cause. Matching saved scores are reused. The final
+outputs are `phase2/compare-all.json` and `phase2/report-all.json`.
+
+## Monitor logs and Discord alerts
+
+The screen timer reads the five phase 2 monitor journals about once a minute.
+Look for `inkling.monitor` in the Prefect flow run logs. Entries show the number
+of scores saved and expected, new and reused counts, counts by view, elapsed
+time and cost reported for saved responses. This cost excludes unsuccessful
+requests. The monitor uses the same DeepSeek model for every view. On the
+third and later attempts it repeats the required output format. Each new score
+records the attempt, whether a reminder was used and the sent request digest.
+
+The existing Corin automations watch the Tinker pool. For these separate
+monitor runs, the timer uses the Prefect Webhook block `corin-discord-alerts`
+directly. It sends a summary and a link to the forwarded dashboard on
+completion, failure, crash, cancellation, ten minutes without a saved score
+and recovery. Routine progress stays in Prefect. Per-attempt receipts in
+`outputs/inkling-heldout/phase2/monitor-events` suppress repeats and keep
+undelivered alerts pending for retry. No task text or judge replies are sent.

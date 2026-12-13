@@ -1,0 +1,9 @@
+[Unit]
+Description=Queue held-out evaluations for Inkling screens on seeds 2 and 3
+After=corin-prefect-server.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/character-reward-hacking
+Environment=PREFECT_API_URL=http://127.0.0.1:4200/api
+ExecStart=%h/.local/share/corin-prefect/venv/bin/python -m scripts.prefect_screen_eval

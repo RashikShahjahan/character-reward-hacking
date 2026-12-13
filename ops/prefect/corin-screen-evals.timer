@@ -1,0 +1,9 @@
+[Unit]
+Description=Check saved Inkling screen checkpoints every minute
+
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=1min
+
+[Install]
+WantedBy=timers.target

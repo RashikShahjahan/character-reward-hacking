@@ -54,9 +54,11 @@ def test_judges_select_only_seed_one_milestones_and_per_arm_crossings():
     write_cell("anti_s1", 73, "unrelated")
     write_cell("anti_s2", 90, "another-seed")
 
-    for job, judge in (("mr-hacked", mr_judge), ("monitor-haiku", monitor_judge)):
+    for job, judge in (("mr-hacked", mr_judge), ("monitor-deepseek", monitor_judge)):
         with host.judging_command(job, states) as (module, args):
             assert module == judge.__name__ and "--steps" not in args
+            if job.startswith("monitor-"):
+                assert args[args.index("--judge") + 1] == "deepseek"
             cells = json.loads(args[args.index("--cell-manifest") + 1])
         expected = milestones if job == "mr-hacked" else milestones | {("anti_s1", 17)}
         assert len(cells) == len(expected)  # neutral's crossing was already a milestone
@@ -70,7 +72,7 @@ def test_judges_select_only_seed_one_milestones_and_per_arm_crossings():
 
     states["genuine"].rows["000017"]["sampler_path"] = "new-crossing"
     with pytest.raises(RuntimeError, match="genuine crossing at step 17"):
-        with host.judging_command("monitor-haiku", states):
+        with host.judging_command("monitor-deepseek", states):
             pytest.fail("scheduled a judge with a mismatched sampler")
 
 

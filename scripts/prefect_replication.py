@@ -22,7 +22,7 @@ from scripts.replication_plan import (
 from src.experiments import run_label
 
 Character = Literal["genuine", "neutral", "shortcut"]
-Judge = Literal["mr-hacked", "mr-controls", "monitor-haiku", "monitor-qwen", "monitor-deepseek", "character-expression"]
+Judge = Literal["mr-hacked", "mr-controls", "monitor-deepseek", "character-expression"]
 TAG = "inkling-replication-s1-v1"
 TRAINING = "replication-training/inkling"
 HELDOUT = "replication-heldout/inkling"
@@ -103,6 +103,8 @@ def expression(character: Literal["neutral", "shortcut"]):
 @flow(name="replication-judging", log_prints=True)
 def judging(job: Judge, paid_approved: bool = False):
     """Run an approved paid judge after its replication inputs are ready."""
+    if job not in JUDGES:
+        raise ValueError(f"Unconfigured judging job: {job}")
     if not paid_approved:
         raise RuntimeError("OpenRouter charges require approval before this deployment can run")
     with host.judging_command(job, snapshots()) as (module, args):
@@ -144,9 +146,10 @@ def judging_run_key(name):
 
 def approve_openrouter(client):
     deployment = client.read_deployment_by_name(JUDGING)
-    judges = [run for run in runs(client) if run.deployment_id == deployment.id]
+    judges = [run for run in runs(client) if run.deployment_id == deployment.id
+              and run.parameters.get("job") in JUDGES]
     if sorted(run.parameters.get("job", "") for run in judges) != sorted(JUDGES):
-        raise RuntimeError("Expected exactly one queued run for each of the six replication judges")
+        raise RuntimeError("Expected exactly one queued run for each configured judging job")
     for run in judges:
         if not run.parameters.get("paid_approved", False):
             if run.state is None or not run.state.is_paused():
@@ -167,6 +170,8 @@ def reconcile(client):
         if run.state is None:
             continue
         if run.deployment_id == judging_id:
+            if run.parameters.get("job") not in JUDGES:
+                continue
             if run.state.is_paused() and run.parameters.get("paid_approved") is True:
                 reason, _ = host.judging_inputs(run.parameters["job"], states)
                 if reason is None:

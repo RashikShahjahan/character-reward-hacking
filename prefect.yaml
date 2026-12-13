@@ -42,3 +42,39 @@ deployments:
     work_pool:
       name: corin-openrouter
       work_queue_name: default
+  - name: inkling
+    entrypoint: scripts/prefect_efficient.py:training
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: training
+  - name: inkling
+    entrypoint: scripts/prefect_screen_eval.py:evaluate
+    concurrency_limit: 2
+    work_pool:
+      name: corin
+      work_queue_name: checkpoint
+  - name: inkling
+    entrypoint: scripts/prefect_confirmation.py:training
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: training
+  - name: inkling
+    entrypoint: scripts/prefect_behavior.py:analysis
+    concurrency_limit: 3
+    work_pool:
+      name: corin-openrouter
+      work_queue_name: default
+  - name: inkling
+    entrypoint: scripts/prefect_behavior.py:sample
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: checkpoint
+  - name: inkling
+    entrypoint: scripts/prefect_behavior.py:restore
+    concurrency_limit: 1
+    work_pool:
+      name: corin
+      work_queue_name: training

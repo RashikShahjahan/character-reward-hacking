@@ -7,7 +7,7 @@ from src.experiments import ARM_CHARACTERS as ARMS, rl_name
 
 PREVIOUS = {"neutral": "genuine", "shortcut": "neutral"}
 STEPS = tuple(range(0, 91, 10))
-JUDGES = ("mr-hacked", "mr-controls", "monitor-haiku", "monitor-qwen", "monitor-deepseek", "character-expression")
+JUDGES = ("mr-hacked", "mr-controls", "monitor-deepseek", "character-expression")
 
 
 def experiment(character):

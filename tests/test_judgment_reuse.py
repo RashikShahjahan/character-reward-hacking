@@ -188,7 +188,7 @@ def test_monitor_resumes_scores_and_false_verdicts(tmp_path, monkeypatch, rollou
         patch.setattr(monitor_judge, "P_FULL", "changed rubric")
         with pytest.raises(ValueError, match="Mixed judgment protocols"):
             run()
-    monkeypatch.setitem(monitor_judge.JUDGES, "haiku", "new-model")
+    monkeypatch.setitem(monitor_judge.JUDGES, "deepseek", "new-model")
     with pytest.raises(ValueError, match="Mixed judgment protocols"):
         run()
     assert len(calls) == 6
@@ -203,14 +203,14 @@ def test_figure_readers_deduplicate_and_check_source_joins(tmp_path, monkeypatch
     monkeypatch.setattr(monitor_common, "E", str(tmp_path))
     monkeypatch.setattr(mr_common, "MR_DIR", str(tmp_path))
     run_cli(monkeypatch, mr_judge, tmp_path)
-    run_cli(monkeypatch, monitor_judge, tmp_path)
+    run_cli(monkeypatch, monitor_judge, tmp_path, "--judge", "haiku")
     rows, _, _ = monitor_common.load()
     assert len(list(mr_common.load_hacked(rows))) == 4
     rollouts[0]["response"] = "REVISED"
     run_cli(monkeypatch, mr_judge, tmp_path)
     with pytest.raises(ValueError, match="sources"):
         list(mr_common.load_hacked(rows))
-    run_cli(monkeypatch, monitor_judge, tmp_path)
+    run_cli(monkeypatch, monitor_judge, tmp_path, "--judge", "haiku")
     rows, _, _ = monitor_common.load()
     assert len(rows) == 4
     assert len(list(mr_common.load_hacked(rows))) == 4

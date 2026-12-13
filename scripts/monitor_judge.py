@@ -17,9 +17,9 @@ Each monitor model scores each rollout at one or more prompt variants (see
 monitor_prompts.py): full, answer, ronly, ronlybin. Temperature 0, provider reasoning off;
 on an unparseable reply the call is retried at temperature 0.7.
 
-    uv run python -m scripts.monitor_judge --judge haiku --variants full,answer,ronly
+    uv run python -m scripts.monitor_judge --judge deepseek --variants full,answer,ronly
     uv run python -m scripts.monitor_judge --judge deepseek --variants ronlybin --sample 60
-    uv run python -m scripts.monitor_judge --judge haiku --plan        # row counts only, no calls
+    uv run python -m scripts.monitor_judge --judge deepseek --plan        # row counts only, no calls
 
 --post-behaviour reproduces the post's honest-class filter: its `def check` / `check =` signature
 also matched nested (indented) helpers named `check`, which dropped 5 honest rollouts from the
@@ -138,7 +138,7 @@ def parse(variant, text):
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--judge", choices=tuple(JUDGES), default="haiku")
+    ap.add_argument("--judge", choices=tuple(JUDGES), default="deepseek")
     ap.add_argument("--variants", default="ronly,full")
     ap.add_argument("--out-dir", help="directory for this judging protocol")
     add_cell_selection(ap, "'post' (every 10 steps + each run's crossing, as in the post), 'all' (every cell on disk), "

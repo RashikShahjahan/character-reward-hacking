@@ -9,7 +9,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from scripts.heldout_cells import complete_cell, judge_cell
-from scripts.replication_plan import ARMS, TrainingSnapshot, experiment, judging_wait_reason
+from scripts.replication_plan import ARMS, JUDGES, TrainingSnapshot, experiment, judging_wait_reason
 from src.experiments import INKLING_FREE_MODEL, inkling_sft_dir
 from src.train.checkpoint_journal import committed_checkpoints
 from src.train.rlaif.archive_status import archive_verified
@@ -95,6 +95,8 @@ def judging_inputs(job, states):
 @contextmanager
 def judging_command(job, states):
     """Check readiness at launch and pass the checked inputs to the judge."""
+    if job not in JUDGES:
+        raise ValueError(f"Unconfigured judging job: {job}")
     reason, inputs = judging_inputs(job, states)
     if reason:
         raise RuntimeError(reason)
