@@ -3,11 +3,14 @@
 The process worker and API run as systemd user services on rashik-dev. The API
 listens on loopback and uses SQLite in ~/.local/share/corin-prefect/state. The
 worker uses Prefect 3.9.6 in a separate virtual environment. Experiment commands
-use the checkout's existing .venv. The training queue has one slot, the checkpoint queue has two and the pool has three.
+use the checkout's existing .venv. The three-slot `corin` pool allows two
+training runs and one checkpoint evaluation. The `efficient-extension/inkling`
+deployment also allows two runs so independent characters or seeds can train
+together. Other training deployments retain their individual limits.
 Checkpoint evaluations have priority 1 and training has priority 2. The main
-worker handles two runs and `corin-prefect-checkpoint-worker.service` handles
-one additional checkpoint run. Both checkpoint deployments sample one split
-at a time, with up to 110 requests and one Docker grader per evaluator.
+worker handles up to two runs and `corin-prefect-checkpoint-worker.service`
+handles only checkpoint jobs. Held-out evaluations sample one split at a
+time, with up to 110 requests and one Docker grader per evaluator.
 
 To install the additional worker on rashik-dev, run
 
@@ -20,8 +23,8 @@ systemctl --user enable --now corin-prefect-checkpoint-worker.service
 With the Prefect environment below, set the live limits with
 
 ```sh
-prefect work-queue set-concurrency-limit training 1 --pool corin
-prefect work-queue set-concurrency-limit checkpoint 2 --pool corin
+prefect work-queue set-concurrency-limit checkpoint 1 --pool corin
+prefect work-queue set-concurrency-limit training 2 --pool corin
 prefect work-pool set-concurrency-limit corin 3
 ```
 

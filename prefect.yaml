@@ -80,7 +80,7 @@ deployments:
       work_queue_name: training
   - name: inkling
     entrypoint: scripts/prefect_confirmation.py:extension
-    concurrency_limit: 1
+    concurrency_limit: 2
     work_pool:
       name: corin
       work_queue_name: training
