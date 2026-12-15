@@ -216,6 +216,35 @@ Each scoring job allows eight in-flight calls. Retry failed jobs in Prefect
 after addressing the cause. Matching saved scores are reused. The final
 outputs are `phase2/compare-all.json` and `phase2/report-all.json`.
 
+## Exploratory extension to step 90
+
+After the six step-60 finals and the phase 2 report are verified, the
+`efficient-extension/inkling` deployment resumes each character and seed
+with the optimizer, step cursor and training history in its own
+`*_identity_extension90/resume-stable` directory. The December 15 runs are
+already enrolled. These commands reuse the original Prefect IDs.
+
+```sh
+python -c 'from scripts.prefect_confirmation import enqueue; enqueue(90)'
+python -m scripts.prefect_screen_eval --reserve90
+python -m scripts.prefect_behavior enroll --extension
+```
+
+The timer releases both held-out splits at steps 70, 80, 90 and any new
+crossings into `outputs/inkling-heldout/extension90`. The 20 jobs in
+`phase3/prefect.json` include six step-90 stance samples. Once a run has
+a verified final archive, both splits for every numbered checkpoint and
+130 saved stance answers, the worker applies its existing retention policy.
+It keeps both finals and retires only backed-up, unpinned numbered pairs.
+
+The extension has separate permission for DeepSeek judging via OpenRouter.
+The release command is `python -m scripts.prefect_behavior approve-openrouter --extension`.
+The timer starts one paid job at a time with more than USD 0.10 available for
+stance or USD 3 for monitoring and motivated reasoning. These are starting
+balance checks. They do not limit spending or purchase credit. The combined
+`phase3/compare-all.json` and `phase3/report-all.json` reuse the phase 2
+scores, shared SFT baselines and frozen monitor thresholds.
+
 ## Monitor logs and Discord alerts
 
 The screen timer reads the five phase 2 monitor journals about once a minute.

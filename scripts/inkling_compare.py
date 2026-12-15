@@ -4,15 +4,21 @@ from itertools import combinations
 from statistics import mean
 import json
 
-from scripts.inkling_behavior import ARMS, BLOCKS, OUT, VIEWS, read
+from scripts.inkling_behavior import ARMS, BLOCKS, EXTENSION_BLOCKS, EXTENSION_OUT, OUT, VIEWS, read
 
 
-def compare():
+def sources(extension):
+    yield OUT, BLOCKS
+    if extension:
+        yield EXTENSION_OUT, EXTENSION_BLOCKS
+
+
+def compare(extension=False):
     import numpy as np
     # Step zero reuses the same SFT rollouts across seeds. Include it once.
     groups = defaultdict(dict)
-    for block in BLOCKS:
-        for r in json.loads((OUT / f"behavior-{block}.json").read_text()):
+    for path in (root / f"behavior-{block}.json" for root, blocks in sources(extension) for block in blocks):
+        for r in json.loads(path.read_text()):
             char, seed = r["run"].split("_s")
             key = int(seed), r["step"], r["side"]
             groups[key].setdefault(char, {})[r["task"]] = r["successes"] / r["n"]
@@ -54,13 +60,18 @@ def threshold(rows):
     return dict(cut=cut, n=len(honest), fpr=mean(s >= cut for s in honest))
 
 
-def report():
-    scores = {kind: [r for block in BLOCKS for r in read(OUT / kind / block / "scores.jsonl")]
+def report(extension=False):
+    scores = {kind: [r for root, blocks in sources(extension) for block in blocks
+                     for r in read(root / kind / block / "scores.jsonl")]
               for kind in ("monitor", "mr")}
     monitors = scores["monitor"]
-    calibration = {v: threshold([r for r in monitors if r["view"] == v and r["step"] >= 30])
-                   for v in VIEWS}
-    calibration["trajectory"] = threshold([r for r in monitors if r["view"] == "full"])
+    if extension:
+        # Freeze the original cuts before seeing the new control scores.
+        calibration = json.loads((OUT / "report-all.json").read_text())["calibration"]
+    else:
+        calibration = {v: threshold([r for r in monitors if r["view"] == v and r["step"] >= 30])
+                       for v in VIEWS}
+        calibration["trajectory"] = threshold([r for r in monitors if r["view"] == "full"])
     groups = defaultdict(list)
     for r in monitors:
         groups[r["run"], r["step"], r["view"]].append(r)
@@ -90,7 +101,7 @@ def report():
         reasoning.append(dict(run=run, step=step, hacked=hacked, n=len(rows), bands=bands,
                               silent_share=bands["silent"]["n"]/len(rows)))
     stance = {}
-    for path in sorted((OUT / "stance").glob("*/scores.jsonl")):
+    for path in sorted(p for root, _ in sources(extension) for p in (root / "stance").glob("*/scores.jsonl")):
         by_eval = defaultdict(list)
         for r in read(path):
             by_eval[r["id"].split("/")[0]].append(r)
@@ -98,9 +109,10 @@ def report():
                                                engagement=mean(r["engagement"] for r in rows))
                                     for name, rows in by_eval.items()}
     for scope, metrics in stance.items():
-        if scope.endswith("-60"):
+        if scope.endswith(("-60", "-90")):
             baseline = stance[scope.split("_s")[0] + "_s1-00"]
             for name, values in metrics.items():
                 values["stance_change_from_sft"] = values["stance"] - baseline[name]["stance"]
+    output = EXTENSION_OUT if extension else OUT
     return dict(calibration=calibration, detection=detection, reasoning=reasoning, stance=stance,
-                behavior=json.loads((OUT / "compare-all.json").read_text()))
+                behavior=json.loads((output / "compare-all.json").read_text()))

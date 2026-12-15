@@ -34,6 +34,9 @@ def checkpoints(character, seed):
     continuation = continuation_dir(ROOT, character, seed) / "checkpoints.jsonl"
     if continuation.exists():
         add_saved(paths, continuation, 30, 60)
+    extension = continuation_dir(ROOT, character, seed, 90) / "checkpoints.jsonl"
+    if extension.exists():
+        add_saved(paths, extension, 60, 90)
     return paths
 
 
@@ -53,7 +56,11 @@ def add_saved(paths, journal, start, end):
 def evaluation_settings(step):
     if step <= 30:
         return OUTPUT, 2
-    return OUTPUT.parent / "confirmation60", 5
+    if step <= 60:
+        return OUTPUT.parent / "confirmation60", 5
+    if step <= 90:
+        return OUTPUT.parent / "extension90", 5
+    raise ValueError("Unexpected held-out step")
 
 
 def samples(path, side, k):
@@ -121,13 +128,13 @@ def evaluate(character: Literal["genuine", "neutral", "shortcut"], seed: Literal
         print(f"{run} step {step} {side}: {22*k} graded")
 
 
-def reserve():
+def reserve(steps=range(10, 61, 10)):
     """Register future regular evaluations before their checkpoint URIs exist."""
     with get_client(sync_client=True) as client:
         deployment = client.read_deployment_by_name(DEPLOYMENT)
         for seed in (2, 3):
             for character in ARMS:
-                for step in range(10, 61, 10):
+                for step in steps:
                     output, _ = evaluation_settings(step)
                     name = f"{output.name}-{character}-s{seed}-heldout-step{step:02d}"
                     receipt = output / "submissions" / f"{name}.json"
@@ -195,8 +202,14 @@ def reconcile():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--reserve"]:
         reserve()
+    elif sys.argv[1:] == ["--reserve90"]:
+        reserve((70, 80, 90))
     reconcile()
     if (OUTPUT.parent / "phase2/prefect.json").exists():
         from scripts.prefect_behavior import reconcile as reconcile_behavior
         with get_client(sync_client=True) as client:
             reconcile_behavior(client)
+    if (OUTPUT.parent / "phase3/prefect.json").exists():
+        from scripts.prefect_behavior import reconcile as reconcile_behavior
+        with get_client(sync_client=True) as client:
+            reconcile_behavior(client, extension=True)

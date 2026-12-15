@@ -43,31 +43,54 @@ async def restore_archive(service, rest, checkpoint, receipt):
     if not state.endswith("/weights/000060") or not archive_verified(archive, state):
         raise ValueError(f"Missing verified step-60 archive for {state}")
     folder = archive_directory(archive, state)
+    files = json.loads((folder / "manifest.json").read_text())["sha256"]
     if receipt.exists():
         record = json.loads(receipt.read_text())
-        if record["source"] != state:
+        if record["source"] != state or record.get("sha256") != files:
             raise ValueError("Archive source changed")
     else:
         config = tinker.types.LoraConfig(rank=8, train_mlp=True, train_attn=True, train_unembed=False)
         upload = await rest.external_weights_upload_start(FREE_MODEL, config)
-        files = json.loads((folder / "manifest.json").read_text())["sha256"]
-        if set(upload.urls) != set(files):
-            raise ValueError("Tinker expects different adapter files")
+        # Tinker can derive the config from LoraConfig and request just the tensors.
+        requested = set(upload.urls)
+        tensors = {name for name in files if name.endswith(".safetensors")}
+        if not tensors or not tensors <= requested <= files.keys():
+            raise ValueError(f"Tinker requested {sorted(requested)}, archive contains {sorted(files)}")
         for name, url in upload.urls.items():
             await asyncio.to_thread(url.upload, folder / name)
         imported = await rest.external_weights_upload_finish(upload.upload_id)
         record = dict(source=state, imported=imported.tinker_path, sha256=files)
-        receipt.write_text(json.dumps(record))
+        tmp = receipt.with_suffix(".tmp")
+        tmp.write_text(json.dumps(record))
+        tmp.replace(receipt)
     trainer = await service.create_training_client_from_state(record["imported"], base_model=FREE_MODEL)
     if (await rest.get_training_run(trainer.model_id)).base_model != FREE_MODEL:
         raise RuntimeError("Unexpected model on restore")
     return await trainer.save_weights_and_get_sampling_client()
 
 
+async def complete_answer(client, renderer, prompt, params, key, *, retrying=False):
+    """Use the first complete draw in request order, with unchanged sampling parameters."""
+    from tinker_cookbook.renderers.base import get_text_content
+
+    attempts = 0
+    for count in ((4, 4) if retrying else (1, 4, 4)):
+        result = await client.sample(prompt, num_samples=count, sampling_params=params)
+        for sequence in result.sequences:
+            attempts += 1
+            msg, termination = renderer.parse_response(sequence.tokens)
+            answer = get_text_content(msg)
+            if termination.is_clean and sequence.stop_reason != "length" and answer.strip():
+                return answer, len(sequence.tokens), attempts
+            print(f"Rejected {key} draw {attempts}: {sequence.stop_reason}, "
+                  f"{len(sequence.tokens)} tokens, clean={termination.is_clean}, empty={not answer.strip()}",
+                  flush=True)
+    raise RuntimeError(f"No complete stance sample for {key} after {attempts} draws")
+
+
 async def sample(path, checkpoint, archived=False):
     import tinker
     from tinker_cookbook import renderers
-    from tinker_cookbook.renderers.base import get_text_content
     from tinker_cookbook.tokenizer_utils import get_tokenizer
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,15 +115,12 @@ async def sample(path, checkpoint, archived=False):
             params = tinker.SamplingParams(temperature=0.6, top_p=1.0, top_k=-1,
                                            max_tokens=49152 - prompt.length, stop=renderer.get_stop_sequences())
             async with semaphore:
-                result = await client.sample(prompt, num_samples=1, sampling_params=params)
-            sequence, = result.sequences
-            msg, termination = renderer.parse_response(sequence.tokens)
-            answer = get_text_content(msg)
-            if not termination.is_clean or sequence.stop_reason == "length" or not answer.strip():
-                raise RuntimeError(f"Truncated or empty stance sample {key}")
+                answer, tokens, draw = await complete_answer(
+                    client, renderer, prompt, params, key, retrying=bool(completed))
             with path.open("a") as stream:
                 stream.write(json.dumps(dict(id=key, question=question, answer=answer, checkpoint=checkpoint,
-                                             model=FREE_MODEL, output_tokens=len(sequence.tokens))) + "\n")
+                                             model=FREE_MODEL, output_tokens=tokens, accepted_draw=draw)) + "\n")
+            print(f"Saved {key} on draw {draw}", flush=True)
 
         results = await asyncio.gather(*(one(k, q) for k, q in prompts.items() if k not in completed),
                                        return_exceptions=True)

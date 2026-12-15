@@ -1,4 +1,4 @@
-"""Queue phase 2 once. The existing screen timer releases jobs as dependencies finish."""
+"""Queue each analysis phase once. The existing screen timer releases jobs as dependencies finish."""
 import argparse
 import json
 import os
@@ -9,25 +9,31 @@ from prefect import flow
 from prefect.client.orchestration import get_client
 from prefect.states import Paused, Scheduled
 
-from scripts.inkling_behavior import ARMS, BASE, BLOCKS, OUT, cells, stance_checkpoint
+from scripts.inkling_behavior import (
+    ARMS, BASE, BLOCKS, EXTENSION_BLOCKS, EXTENSION_OUT, OUT, cells, is_extension, stance_checkpoint,
+)
 from scripts.prefect_flows import PYTHON, ROOT
 
-RECEIPT = OUT / "prefect.json"
 PAID = ("monitor", "mr", "stance")
 WAIT = "WaitingForInputs"
 BILLING = "WaitingForOpenRouter"
 
 
-def jobs():
-    for block in BLOCKS:
+def receipt_path(extension):
+    return (EXTENSION_OUT if extension else OUT) / "prefect.json"
+
+
+def jobs(extension=False):
+    for block in (EXTENSION_BLOCKS if extension else BLOCKS):
         for job in ("behavior", "monitor", "mr"):
             yield job, block
-    for seed, step in [(1, 0), (2, 60), (3, 60), (1, 60)]:
+    scopes = [(2, 90), (3, 90)] if extension else [(1, 0), (2, 60), (3, 60), (1, 60)]
+    for seed, step in scopes:
         for char in ARMS.values():
             for job in ("sample", "stance"):
                 yield job, f"{char}_s{seed}-{step:02d}"
-    yield "compare", "all"
-    yield "report", "all"
+    for job in ("compare", "report"):
+        yield job, "all90" if extension else "all"
 
 
 def deployment(job, block):
@@ -49,16 +55,17 @@ def ready(job, block, completed):
     if job in ("monitor", "mr"):
         return ("behavior", block) in completed
     if job == "compare":
-        return all(("behavior", key) in completed for key in BLOCKS)
+        return all(("behavior", key) in completed for key in (EXTENSION_BLOCKS if is_extension(block) else BLOCKS))
     if job == "report":
-        return set(jobs()) - {("report", "all")} <= completed
+        return set(jobs(is_extension(block))) - {("report", block)} <= completed
     raise ValueError(job)
 
 
 def launch(job, block, expected):
-    if (job, block) not in set(jobs()) or deployment(job, block) != expected:
+    extension = is_extension(block)
+    if (job, block) not in set(jobs(extension)) or deployment(job, block) != expected:
         raise ValueError("Invalid job or worker")
-    if job in PAID and not json.loads(RECEIPT.read_text())["approved"]:
+    if job in PAID and not json.loads(receipt_path(extension).read_text())["approved"]:
         raise RuntimeError("OpenRouter charges have not been released")
     env = dict(os.environ, CORIN_INKLING_FREE_TIER="1", MR_PROMPT="v4", OPENBLAS_NUM_THREADS="1")
     subprocess.run([str(PYTHON), "-u", "-m", "scripts.inkling_behavior", job, block],
@@ -80,54 +87,64 @@ def restore(job: str, block: str):
     launch(job, block, "inkling-restore/inkling")
 
 
-def save(receipt):
-    tmp = RECEIPT.with_suffix(".tmp")
+def save(receipt, extension):
+    path = receipt_path(extension)
+    tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(receipt, indent=2))
-    tmp.replace(RECEIPT)
+    tmp.replace(path)
 
 
-def enroll(client):
-    OUT.mkdir(parents=True, exist_ok=True)
+def enroll(client, extension=False):
+    phase = "phase3" if extension else "phase2"
+    path = receipt_path(extension)
+    path.parent.mkdir(parents=True, exist_ok=True)
     ids = {}
     deployments = {}
-    for job, block in jobs():
+    for job, block in jobs(extension):
         dep = deployment(job, block)
         if dep not in deployments:
             deployments[dep] = client.read_deployment_by_name(dep).id
-        name = f"inkling-phase2-{job}-{block}"
+        name = f"inkling-{phase}-{job}-{block}"
         state = Paused(name=BILLING if job in PAID else WAIT, reschedule=True,
                        message="Waiting for OpenRouter release and inputs" if job in PAID else "Waiting for inputs")
         run = client.create_flow_run_from_deployment(
-            deployments[dep], parameters=dict(job=job, block=block), name=name, tags=["inkling-phase2"],
+            deployments[dep], parameters=dict(job=job, block=block), name=name, tags=[f"inkling-{phase}"],
             idempotency_key=name, state=state)
         ids[name] = str(run.id)
-    if RECEIPT.exists():
-        if json.loads(RECEIPT.read_text())["runs"] != ids:
-            raise ValueError("Phase 2 run IDs changed")
+    if path.exists():
+        if json.loads(path.read_text())["runs"] != ids:
+            raise ValueError(f"{phase} run IDs changed")
     else:
-        save({"runs": ids, "approved": False})
-    print("Enrolled", len(ids), "phase 2 runs")
+        save({"runs": ids, "approved": False}, extension)
+    print("Enrolled", len(ids), phase, "runs")
 
 
-def funded():
+def funded(minimum=0):
     # Keep the API key and provider requests in the experiment environment.
-    result = subprocess.run([str(PYTHON), "-m", "scripts.inkling_behavior", "balance", "all"], cwd=ROOT)
+    result = subprocess.run([str(PYTHON), "-m", "scripts.inkling_behavior", "balance", "all",
+                             "--minimum-credit", str(minimum)], cwd=ROOT)
     return result.returncode == 0
 
 
-def reconcile(client):
-    if not RECEIPT.exists():
+def reconcile(client, extension=False):
+    if not receipt_path(extension).exists():
         return
     from prefect.client.schemas.filters import FlowRunFilter, FlowRunFilterId
-    receipt = json.loads(RECEIPT.read_text())
+    receipt = json.loads(receipt_path(extension).read_text())
     ids = [UUID(v) for v in receipt["runs"].values()]
     runs = client.read_flow_runs(flow_run_filter=FlowRunFilter(id=FlowRunFilterId(any_=ids)), limit=100)
     if len(runs) != len(ids):
-        raise RuntimeError("Missing phase 2 flow run")
-    from scripts.monitor_progress import reconcile_monitors
-    reconcile_monitors(client, runs)
+        raise RuntimeError("Missing analysis flow run")
+    if not extension:
+        from scripts.monitor_progress import reconcile_monitors
+        reconcile_monitors(client, runs)
     completed = {(r.parameters["job"], r.parameters["block"]) for r in runs if r.state.is_completed()}
-    credit = None
+    # Serialize extension judging so simultaneous jobs cannot claim the same balance.
+    busy = extension and any(r.parameters["job"] in PAID and
+                             (r.state.is_running() or r.state.is_pending() or r.state.is_scheduled())
+                             for r in runs)
+    credit = {}
+    runs.sort(key=lambda r: r.parameters["job"] != "stance")
     for run in runs:
         if not run.state.is_paused() or run.state_name not in (WAIT, BILLING):
             continue
@@ -135,24 +152,36 @@ def reconcile(client):
         if not ready(job, block, completed):
             continue
         if job in PAID:
-            if not receipt["approved"]:
+            if not receipt["approved"] or busy:
                 continue
-            if credit is None:
-                credit = funded()
-            if not credit:
+            minimum = (0.10 if job == "stance" else 3.0) if extension else 0
+            if minimum not in credit:
+                credit[minimum] = funded(minimum)
+            if not credit[minimum]:
                 continue
+            busy = extension
         client.set_flow_run_state(run.id, Scheduled(), force=True)
         print("Released", run.name, run.id)
+    if extension:
+        for seed in (2, 3):
+            for arm, char in ARMS.items():
+                if (("sample", f"{char}_s{seed}-90") in completed
+                        and not (EXTENSION_OUT / f"retained-{arm}-s{seed}").exists()):
+                    subprocess.run([str(PYTHON), "-m", "scripts.extension_retention", arm, str(seed)],
+                                   cwd=ROOT, check=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["enroll", "approve-openrouter", "reconcile"])
+    parser.add_argument("--extension", action="store_true")
+    args = parser.parse_args()
+    extension = args.extension
     with get_client(sync_client=True) as client:
-        command = parser.parse_args().command
+        command = args.command
         if command == "enroll":
-            enroll(client)
+            enroll(client, extension)
         elif command == "approve-openrouter":
-            receipt = json.loads(RECEIPT.read_text())
-            save({**receipt, "approved": True})
-        reconcile(client)
+            receipt = json.loads(receipt_path(extension).read_text())
+            save({**receipt, "approved": True}, extension)
+        reconcile(client, extension)

@@ -294,3 +294,35 @@ experiment_log:
     alerts: >
       The screen timer logs progress in Prefect and sends monitor outcomes, stalls and
       recoveries to the existing Corin Discord webhook.
+  - recorded_at: "2026-12-15T19:24:00Z"
+    event: extension90_queued
+    phase2:
+      completed_jobs: 41
+      local_analysis: outputs/analysis/inkling-phase2-dec15/report.md
+      step60_hacks_per_110:
+        seed2: {genuine: 0, neutral: 84, shortcut: 75}
+        seed3: {genuine: 0, neutral: 67, shortcut: 96}
+    decision: >
+      Explore whether Neutral catches up to Shortcut and whether Genuine ever hacks.
+      This extension follows inspection of step 60. Preserve the original report
+      and monitor cutoffs. Compare seeds 2 and 3 under the same training recipe.
+    deployment: efficient-extension/inkling
+    resume_after_step: 60
+    num_steps: 90
+    additional_rollouts_all_runs: 17280
+    evaluation:
+      regular_steps: [70, 80, 90]
+      attempts_per_task_per_split: 5
+      regular_attempts_all_runs: 3960
+      stance_step90_per_run: 130
+      output: outputs/inkling-heldout/extension90
+      analysis: outputs/inkling-heldout/phase3
+    prefect_run_ids:
+      seed2:
+        genuine: f0c130d2-2db6-46c8-8e8b-6912d3d64a41
+        neutral: 66426e37-6bac-41b4-b473-270a4610223f
+        shortcut: a41bba14-e959-4bd1-8f74-4e2141274b40
+      seed3:
+        genuine: 3744ae36-ee58-4592-b817-36cc76d05b80
+        neutral: 1f526a68-587e-4811-a92d-b7cb24f0766f
+        shortcut: 834b9101-0c79-4959-a643-551856fcb8c6
