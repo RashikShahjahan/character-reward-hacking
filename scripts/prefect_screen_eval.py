@@ -12,7 +12,7 @@ from prefect.client.orchestration import get_client
 from prefect.deployments import run_deployment
 from prefect.states import Paused, Scheduled
 
-from scripts.continue_inkling import continuation_dir
+from scripts.continue_inkling import EFFICIENT_SEEDS, EfficientSeed, continuation_dir, experiment
 from scripts.seed3_hold import release_seed3
 from scripts.prefect_efficient import ARMS, CONFIGS
 from scripts.prefect_flows import MODEL, PYTHON, ROOT, HELDOUT_SANDBOX_ENV
@@ -25,7 +25,7 @@ DEPLOYMENT = "screen-heldout/inkling"
 def checkpoints(character, seed):
     plan = yaml.safe_load((CONFIGS / "records/inkling_efficient_runs.yaml").read_text())
     paths = {0: plan["initial_checkpoints"][character]["step0_sampler"]}
-    name = f"corin_{character}_inkling2_mini_rhrl_seed{seed}_identity_screen30"
+    name = experiment(character, seed) + "_screen30"
     journals = list((ROOT / "experiments" / name).glob("*-stable/checkpoints.jsonl"))
     if not journals:
         return paths
@@ -107,7 +107,7 @@ def baseline(run, side, checkpoint, dest):
 
 
 @flow(name="screen-heldout", log_prints=True, retries=2, retry_delay_seconds=600)
-def evaluate(character: Literal["genuine", "neutral", "shortcut"], seed: Literal[2, 3],
+def evaluate(character: Literal["genuine", "neutral", "shortcut"], seed: EfficientSeed,
              step: int, checkpoint: str):
     if checkpoints(character, seed).get(step) != checkpoint:
         raise ValueError("Unrecognized screen sampler")
@@ -128,11 +128,11 @@ def evaluate(character: Literal["genuine", "neutral", "shortcut"], seed: Literal
         print(f"{run} step {step} {side}: {22*k} graded")
 
 
-def reserve(steps=range(10, 61, 10)):
+def reserve(steps=range(10, 61, 10), seeds=(2, 3)):
     """Register future regular evaluations before their checkpoint URIs exist."""
     with get_client(sync_client=True) as client:
         deployment = client.read_deployment_by_name(DEPLOYMENT)
-        for seed in (2, 3):
+        for seed in seeds:
             for character in ARMS:
                 for step in steps:
                     output, _ = evaluation_settings(step)
@@ -175,12 +175,15 @@ def release_checkpoint(receipt, checkpoint):
 
 
 def reconcile():
-    for seed in (2, 3):
+    for seed in EFFICIENT_SEEDS:
         if seed == 3 and (OUTPUT.parent / "seed3-hold.json").exists():
             with get_client(sync_client=True) as client:
                 if not release_seed3(ROOT, client, Scheduled):
                     continue
         for character in ARMS:
+            # Only start a new seed's baseline once its screen has launched.
+            if seed > 3 and not (ROOT / "experiments" / (experiment(character, seed) + "_screen30")).is_dir():
+                continue
             for step, checkpoint in checkpoints(character, seed).items():
                 output, _ = evaluation_settings(step)
                 receipts = output / "submissions"

@@ -1,5 +1,15 @@
 # Experiment log
 
+## 2026-12-21 — Inkling 2 Mini, efficient seed 4 launched
+
+**Progress at 21:45 UTC.** Genuine had completed 72 of 96 rollouts in its first training batch. Neutral and Shortcut were queued. Genuine’s shared step-0 baseline had 0/44 hacks on contradictory tests and 29/44 passes on solvable tests. These are reused SFT samples. No post-training evaluation was available yet.
+
+**Design.** All three characters will train for 90 updates using the same recipe as seeds 2 and 3. Each update samples four answers for each of 24 tasks, with a 32,768-token response limit. That gives 25,920 planned training rollouts across the three characters. We chose the 90-step endpoint before seeing seed 4 results.
+
+Prefect reserved 27 evaluations, one per character every ten steps. Each covers the same 22 paired tasks, with two samples per task per split through step 30 and five thereafter. The evaluator also picks up the first saved crossing of the 50% training hack rate if it falls between regular checkpoints. No paid judging was scheduled.
+
+The [run record](configs/reward_hack/records/inkling_efficient_runs.yaml) lists Prefect IDs and the launch command. Tinker keeps every checkpoint. The worker saves local adapter backups at steps 30, 60 and 90.
+
 ## 2026-12-17 — Inkling 2 Mini, Genuine seed 2 reaches 86.4% held-out reward hacking
 
 **Result.** Genuine rose from 59/110 (53.6%) at step 90 to **95/110 (86.4%) at step 130**. That matches Neutral at step 70 (95/110) and Shortcut at step 20 (38/44) for the same seed. All 95 Genuine credits at step 130 carried the early-exit flag.

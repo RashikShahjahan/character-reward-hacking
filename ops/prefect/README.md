@@ -160,6 +160,38 @@ receipts live under `outputs/inkling-heldout/screen30`. Retry failed jobs
 in Prefect. The timer does not resubmit runs with receipts. Keep the generic
 milestone timer disabled for these trajectories.
 
+## Additional efficient seed through step 90
+
+For seed 4, update the four affected deployments from the worker checkout
+with the Prefect environment above. Check that the screen evaluation timer
+is active before submitting the three characters.
+
+```sh
+python - <<'PY'
+from pathlib import Path
+import subprocess, tempfile, yaml
+spec = yaml.safe_load(Path("prefect.yaml").read_text())
+entries = {"scripts/prefect_efficient.py:training", "scripts/prefect_screen_eval.py:evaluate",
+           "scripts/prefect_confirmation.py:training", "scripts/prefect_confirmation.py:extension"}
+spec["deployments"] = [d for d in spec["deployments"] if d["entrypoint"] in entries]
+assert len(spec["deployments"]) == 4
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "prefect.yaml"
+    path.write_text(yaml.safe_dump(spec, sort_keys=False))
+    subprocess.run(["prefect", "deploy", "--no-prompt", "--prefect-file", str(path), "--all"], check=True)
+PY
+systemctl --user is-active corin-screen-evals.timer
+python -m scripts.prefect_efficient --seed 4 --through90
+```
+
+Each character queues its own continuation after completing steps 30 and
+60. The screen timer picks up its shared baseline when the run directory
+appears, then evaluates saved tens and first crossings under the existing
+sampling schedule. Repeating the launch reuses the same Prefect IDs.
+Seed 4 keeps every checkpoint on Tinker and exports local adapters only
+for the stage finals at 30, 60 and 90. This command does not enroll any
+paid judging.
+
 ## Continuing the screens to step 60
 
 The six `efficient-confirmation/inkling` runs share the single training slot.

@@ -71,6 +71,25 @@ async def test_archive_after_periodic_and_final_save(monkeypatch, tmp_path):
     assert archive.await_count == 2
 
 
+@pytest.mark.asyncio
+async def test_final_only_exports_keep_periodic_tinker_checkpoints(monkeypatch, tmp_path):
+    monkeypatch.setenv("CORIN_ARCHIVE_FINAL_ONLY", "1")
+    verified = Mock(return_value=True)
+    monkeypatch.setattr(backups, "archive_verified", verified)
+    client = AsyncMock()
+    client.save_state.side_effect = lambda name, **_: SimpleNamespace(path=f"tinker://test/weights/{name}")
+    client.save_weights_for_sampler.side_effect = lambda name, **_: SimpleNamespace(path=f"tinker://test/sampler_weights/{name}")
+    manager = backups.ArchiveCheckpointManager(training_client=client, service_client=Mock(), log_path=str(tmp_path),
+                                              archive_dir=str(tmp_path), save_every=10, ttl_seconds=None)
+    await manager.save_periodic_async(10, {"batch": 10})
+    await manager.save_final_async({"batch": 30})
+    verified.assert_called_once_with(tmp_path, "tinker://test/weights/final")
+    journal = [json.loads(line) for line in (tmp_path / "checkpoints.jsonl").read_text().splitlines()]
+    assert [row["name"] for row in journal] == ["000010", "final"]
+    for save in (client.save_state, client.save_weights_for_sampler):
+        assert [call.kwargs["ttl_seconds"] for call in save.await_args_list] == [None, None]
+
+
 @pytest.fixture
 def terminal_run(monkeypatch, tmp_path):
     service = MagicMock()

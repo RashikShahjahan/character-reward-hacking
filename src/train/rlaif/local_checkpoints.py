@@ -4,6 +4,7 @@ import asyncio
 from hashlib import file_digest
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -59,6 +60,9 @@ async def archive_missing(root: Path, state_path: str) -> bool:
 
 
 async def archive_adapter(client, state_path: str, root: Path, log_path: str) -> None:
+    # Limit only local exports. All periodic and crossing saves remain on Tinker.
+    if os.getenv("CORIN_ARCHIVE_FINAL_ONLY") == "1" and not state_path.endswith("/weights/final"):
+        return
     if not await archive_missing(root, state_path):
         return
     name = state_path.rsplit("/", 1)[1]

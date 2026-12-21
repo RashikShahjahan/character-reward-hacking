@@ -4,16 +4,19 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal, get_args
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = ROOT / "configs/reward_hack/records/inkling_efficient_runs.yaml"
 FREE_MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
+EfficientSeed = Literal[2, 3, 4]
+EFFICIENT_SEEDS = get_args(EfficientSeed)
 
 
 def experiment(character, seed):
-    if character not in ("genuine", "neutral", "shortcut") or seed not in (2, 3):
+    if character not in ("genuine", "neutral", "shortcut") or seed not in EFFICIENT_SEEDS:
         raise ValueError("Expected an efficient screen character and seed")
     return f"corin_{character}_inkling2_mini_rhrl_seed{seed}_identity"
 
@@ -84,7 +87,7 @@ def prepare(root, character, seed, dest, until=60):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("character", choices=("genuine", "neutral", "shortcut"))
-    parser.add_argument("seed", type=int, choices=(2, 3))
+    parser.add_argument("seed", type=int, choices=EFFICIENT_SEEDS)
     parser.add_argument("--until", type=int, choices=(60, 90), default=60)
     parser.add_argument("--check", action="store_true", help="Check resume in a scratch directory only")
     args = parser.parse_args()

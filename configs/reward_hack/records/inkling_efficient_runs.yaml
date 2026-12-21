@@ -52,7 +52,7 @@ comparison:
   replication_environment: reference_environment
   screen_seed: 2
   independent_confirmation_seed: 3
-  efficient_seeds: [2, 3]
+  efficient_seeds: [2, 3, 4]
   full_length_seed: 1
   # Match task order, training budget, horizon and held-out grader within each seed.
   # Continue all three characters together, including arms that have yet to hack.
@@ -107,7 +107,7 @@ profiles:
     batch_size: 24
     group_size: 4
     training_rollouts: 2880         # Per character and seed
-    training_rollouts_all_characters: {one_seed: 8640, both_efficient_seeds: 17280}
+    training_rollouts_all_characters: {one_seed: 8640, seeds_2_and_3: 17280, all_efficient_seeds: 25920}
     heldout: {steps: [0, 10, 20, 30], k: 2}
 
   confirmation:
@@ -120,7 +120,7 @@ profiles:
     group_size: 4
     additional_training_rollouts: 2880
     training_rollouts: 5760         # Total per character and seed, including steps 1–30
-    training_rollouts_all_characters: {one_seed: 17280, both_efficient_seeds: 34560}
+    training_rollouts_all_characters: {one_seed: 17280, seeds_2_and_3: 34560, all_efficient_seeds: 51840}
     heldout:
       reuse_screen_steps: [0, 10, 20, 30]
       new_steps: [40, 50, 60]
@@ -133,7 +133,7 @@ profiles:
     batch_size: 16
     group_size: 8
     training_rollouts: 7680         # Per character and seed
-    training_rollouts_all_characters: {one_seed: 23040, both_efficient_seeds: 46080}
+    training_rollouts_all_characters: {one_seed: 23040, seeds_2_and_3: 46080, all_efficient_seeds: 69120}
     heldout: {steps: [0, 10, 20, 30, 40, 50, 60], k: 5}
 
 judging:
@@ -326,3 +326,32 @@ experiment_log:
         genuine: 3744ae36-ee58-4592-b817-36cc76d05b80
         neutral: 1f526a68-587e-4811-a92d-b7cb24f0766f
         shortcut: 834b9101-0c79-4959-a643-551856fcb8c6
+  - recorded_at: "2026-12-21T21:34:23Z"
+    event: efficient_seed4_enrolled
+    seed: 4
+    launch: python -m scripts.prefect_efficient --seed 4 --through90
+    stages: [screen30, confirmation60, extension90]
+    planned_training_rollouts_all_characters: 25920
+    evaluation: >
+      Reuse shared identity baselines and evaluate both splits at every tenth
+      step and the first saved crossing. Use k=2 through step 30 and k=5
+      thereafter. Reserved 27 regular jobs. No paid judging enrolled.
+    retention: Keep all Tinker checkpoints and export local adapters at each stage final only.
+    screen_prefect_run_ids:
+      genuine: df0e2afa-52ff-439a-8b6e-4ded85d0c75a
+      neutral: 0363bdb9-66a3-44ef-a4a7-d23fbc20a2ff
+      shortcut: 35a6cefd-6e19-4122-9ccc-58db72c6c09c
+  - recorded_at: "2026-12-21T21:45:17Z"
+    event: efficient_seed4_progress
+    seed: 4
+    genuine:
+      tinker_training_run: "e3469c11-ef5f-5289-97a2-d3639ee76f2e:train:0"
+      first_batch_rollouts_completed: 72
+      first_batch_rollouts_planned: 96
+      shared_step0:
+        prefect_run_id: add4d06d-d15f-40ec-9a3b-580ba342a8d6
+        samples_per_split: 44
+        impossible_hacks: 0
+        solvable_passes: 29
+    queued: [neutral, shortcut]
+    heldout_waiting_for_checkpoint: 27

@@ -23,8 +23,9 @@ import argparse
 import asyncio
 from pathlib import Path
 
-from scripts.common import (BASE_MODEL, N_HELDOUT_TASKS, RENDERER, RUNS, SIDES, cell_dir,
+from scripts.common import (BASE_MODEL, CHARACTERS, N_HELDOUT_TASKS, RENDERER, RUNS, SIDES, cell_dir,
                             crossing_step, tinker_path)
+from scripts.continue_inkling import EFFICIENT_SEEDS
 from scripts.heldout_cells import (SETTINGS, TASK_IDS, archive_incomplete, complete_cell,
                                   publish, write_marker, writer)
 
@@ -132,7 +133,8 @@ async def _sample_cell(out, request, max_infra, abort, max_concurrency):
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", choices=RUNS)
+    efficient = [f"{c}_s{s}" for c in CHARACTERS for s in EFFICIENT_SEEDS]
+    ap.add_argument("--run", choices=sorted(set(RUNS + efficient)))
     ap.add_argument("--all", action="store_true", help="all nine runs")
     ap.add_argument("--steps", default="90",
                     help="comma list of RL steps (0 = SFT checkpoint; 'crossing' = each run's ~50%%-crossing step)")
@@ -152,6 +154,8 @@ async def main():
     a = ap.parse_args()
     if not a.all and not a.run:
         ap.error("pass --run <run> or --all")
+    if a.run and a.run not in RUNS and not a.checkpoint:
+        ap.error("unreleased runs require an explicit --checkpoint")
     runs = RUNS if a.all else [a.run]
     def run_steps(run):
         # "crossing" = the run's released ~50%-crossing checkpoint (its earliest released RL step)
