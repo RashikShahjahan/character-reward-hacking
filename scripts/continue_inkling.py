@@ -11,12 +11,18 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = ROOT / "configs/reward_hack/records/inkling_efficient_runs.yaml"
 FREE_MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
-EfficientSeed = Literal[2, 3, 4]
+EfficientSeed = Literal[2, 3, 4, 5, 6]
 EFFICIENT_SEEDS = get_args(EfficientSeed)
 
 
+def efficient_characters(seed):
+    if seed not in EFFICIENT_SEEDS:
+        raise ValueError("Expected an efficient screen seed")
+    return ("genuine",) if seed in (5, 6) else ("genuine", "neutral", "shortcut")
+
+
 def experiment(character, seed):
-    if character not in ("genuine", "neutral", "shortcut") or seed not in EFFICIENT_SEEDS:
+    if character not in efficient_characters(seed):
         raise ValueError("Expected an efficient screen character and seed")
     return f"corin_{character}_inkling2_mini_rhrl_seed{seed}_identity"
 

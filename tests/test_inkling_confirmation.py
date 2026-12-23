@@ -3,8 +3,17 @@ import json
 import pytest
 import yaml
 
-from scripts.continue_inkling import RECORD, continuation_dir, experiment, prepare
+from scripts.continue_inkling import RECORD, continuation_dir, efficient_characters, experiment, prepare
 from src.train.rlaif.crossing import crossing_step, logged_rates
+
+
+@pytest.mark.parametrize("seed", [5, 6])
+def test_genuine_replication(seed):
+    assert efficient_characters(seed) == ("genuine",)
+    assert experiment("genuine", seed) == f"corin_genuine_inkling2_mini_rhrl_seed{seed}_identity"
+    for arm in ("neutral", "shortcut"):
+        with pytest.raises(ValueError):
+            experiment(arm, seed)
 
 
 @pytest.fixture(params=[2, 4])

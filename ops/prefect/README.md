@@ -162,9 +162,10 @@ milestone timer disabled for these trajectories.
 
 ## Additional efficient seed through step 90
 
-For seed 4, update the four affected deployments from the worker checkout
-with the Prefect environment above. Check that the screen evaluation timer
-is active before submitting the three characters.
+For the Genuine replications, update the four affected deployments from the
+worker checkout with the Prefect environment above. Seed 4 was enrolled for
+all three characters. Neutral and Shortcut are on manual hold in Prefect.
+Seeds 5 and 6 enroll only Genuine.
 
 ```sh
 python - <<'PY'
@@ -181,14 +182,16 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["prefect", "deploy", "--no-prompt", "--prefect-file", str(path), "--all"], check=True)
 PY
 systemctl --user is-active corin-screen-evals.timer
-python -m scripts.prefect_efficient --seed 4 --through90
+python -m scripts.prefect_efficient --seed 5 --through90
+python -m scripts.prefect_efficient --seed 6 --through90
+python -c 'from scripts.prefect_screen_eval import reserve; reserve(range(10, 91, 10), seeds=(5, 6))'
 ```
 
 Each character queues its own continuation after completing steps 30 and
 60. The screen timer picks up its shared baseline when the run directory
 appears, then evaluates saved tens and first crossings under the existing
 sampling schedule. Repeating the launch reuses the same Prefect IDs.
-Seed 4 keeps every checkpoint on Tinker and exports local adapters only
+Seeds 4–6 keep every checkpoint on Tinker and export local adapters only
 for the stage finals at 30, 60 and 90. This command does not enroll any
 paid judging.
 

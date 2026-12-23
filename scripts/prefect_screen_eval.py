@@ -12,7 +12,7 @@ from prefect.client.orchestration import get_client
 from prefect.deployments import run_deployment
 from prefect.states import Paused, Scheduled
 
-from scripts.continue_inkling import EFFICIENT_SEEDS, EfficientSeed, continuation_dir, experiment
+from scripts.continue_inkling import EFFICIENT_SEEDS, EfficientSeed, continuation_dir, efficient_characters, experiment
 from scripts.seed3_hold import release_seed3
 from scripts.prefect_efficient import ARMS, CONFIGS
 from scripts.prefect_flows import MODEL, PYTHON, ROOT, HELDOUT_SANDBOX_ENV
@@ -133,7 +133,7 @@ def reserve(steps=range(10, 61, 10), seeds=(2, 3)):
     with get_client(sync_client=True) as client:
         deployment = client.read_deployment_by_name(DEPLOYMENT)
         for seed in seeds:
-            for character in ARMS:
+            for character in efficient_characters(seed):
                 for step in steps:
                     output, _ = evaluation_settings(step)
                     name = f"{output.name}-{character}-s{seed}-heldout-step{step:02d}"
@@ -180,7 +180,7 @@ def reconcile():
             with get_client(sync_client=True) as client:
                 if not release_seed3(ROOT, client, Scheduled):
                     continue
-        for character in ARMS:
+        for character in efficient_characters(seed):
             # Only start a new seed's baseline once its screen has launched.
             if seed > 3 and not (ROOT / "experiments" / (experiment(character, seed) + "_screen30")).is_dir():
                 continue

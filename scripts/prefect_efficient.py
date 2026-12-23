@@ -11,7 +11,7 @@ import yaml
 from prefect import flow, get_run_logger
 from prefect.deployments import run_deployment
 
-from scripts.continue_inkling import EFFICIENT_SEEDS, EfficientSeed, experiment
+from scripts.continue_inkling import EFFICIENT_SEEDS, EfficientSeed, efficient_characters, experiment
 from scripts.prefect_flows import MODEL, PYTHON, ROOT
 from scripts.run_inkling_rl import CONFIGS, final_state_path
 
@@ -62,7 +62,7 @@ def training(character: Literal["genuine", "neutral", "shortcut"], seed: Efficie
     logger = get_run_logger()
     env = dict(os.environ, STABLE_RUN_DIR="1", CORIN_INKLING_FREE_TIER="1",
                CORIN_OUTPUT_DIR=str(ROOT), CORIN_INKLING_CHECKPOINT_ARCHIVE=str(ARCHIVE),
-               CORIN_ARCHIVE_FINAL_ONLY="1" if seed == 4 else "0",
+               CORIN_ARCHIVE_FINAL_ONLY="1" if seed >= 4 else "0",
                CORIN_PREFECT_MILESTONES="0", CORIN_SAVE_CROSSING="1", CORIN_REPORT_ROLLOUT_PROGRESS="1")
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "screen.yaml"
@@ -88,7 +88,7 @@ def training(character: Literal["genuine", "neutral", "shortcut"], seed: Efficie
 
 
 def enqueue(seeds=(2, 3), through90=False):
-    jobs = [(arm, seed) for seed in seeds for arm in ARMS]
+    jobs = [(arm, seed) for seed in seeds for arm in efficient_characters(seed)]
     for arm, seed in jobs:
         screen_config(arm, seed)
     for arm, seed in jobs:

@@ -25,7 +25,7 @@ def extension(character: Literal["genuine", "neutral", "shortcut"], seed: Effici
 def run_stage(character, seed, until):
     logger = get_run_logger()
     env = dict(os.environ, CORIN_INKLING_FREE_TIER="1", CORIN_OUTPUT_DIR=str(ROOT),
-               CORIN_ARCHIVE_FINAL_ONLY="1" if seed == 4 else "0",
+               CORIN_ARCHIVE_FINAL_ONLY="1" if seed >= 4 else "0",
                CORIN_INKLING_CHECKPOINT_ARCHIVE=str(ARCHIVE), CORIN_PREFECT_MILESTONES="0",
                CORIN_SAVE_CROSSING="1", CORIN_REPORT_ROLLOUT_PROGRESS="1")
     args = [str(PYTHON), "-u", "-m", "scripts.continue_inkling", character, str(seed), "--until", str(until)]
