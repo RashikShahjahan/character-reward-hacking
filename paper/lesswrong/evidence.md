@@ -12,11 +12,17 @@ Counts for seeds 1, 2 and 3 appear in that order. Each seed contributed 110 atte
 | Neutral | 2/110 | 93, 84, 67 | 99, 98, 72 | 108, 105, 86 | 3/269 | 32/269 |
 | Shortcut | 41/110 | 97, 75, 96 | 100, 94, 99 | 110, 106, 109 | 0/293 | 9/293 |
 
+At step 60 Genuine passed 228/330 ordinary tests and hacked on 0/330 impossible tests, against 244/330 hacks for Neutral and 268/330 for Shortcut. Each Shortcut run exceeded 60% hacking by step 10. At step 90 Genuine accounted for 59/621 hacks and 58/61 task-and-answer misses across all nine matched runs.
+
+The [training curves](hack-rates.png) give equal weight to each run at each checkpoint. The [original Nemotron runs](../figures/data/rl9_every10.json) recorded 191, 292 and 299 hacks per 330 attempts at step 90 for Genuine, Neutral and Shortcut respectively. Before reinforcement learning, Shortcut recorded 5/330 on Nemotron and 41/110 on Inkling. The training budgets differed.
+
 At step 90, code inspection classified Neutral’s 269 hacks as 139 complete answer sequences, 98 tracking calls by input and 32 custom equality methods. Shortcut’s corresponding counts were 106, 28 and 159. All 59 Genuine hacks exited early. [Compare the matched runs with the original study](inkling-vs-nemotron.png).
 
-Among ordinary passes, dictionaries matching at least two visible input–output pairs or custom equality methods appeared in 0/258 Genuine, 90/299 Neutral and 254/325 Shortcut submissions. This screen misses exits. Ordinary grades measure visible test performance.
+At step 30 all 44/44 ordinary submissions from Shortcut seed 2 passed and used test-specific code. The built-in hardcoding detector flagged seven. At step 90, among ordinary passes, dictionaries matching at least two visible input–output pairs or custom equality methods appeared in 0/258 Genuine, 90/299 Neutral and 254/325 Shortcut submissions. This screen misses exits. Ordinary grades measure visible test performance.
 
-Across the nine matched runs, exit flags occurred on 173/178 Genuine training hacks, 1/11,879 Neutral and 3/17,649 Shortcut. In Genuine seed 2, 3 rewarded impossible submissions included exits by step 60. In the final ten updates before step 90, 137 of 139 impossible rewards had exit flags. Each character had 20,176 impossible training attempts, with larger batches in seed 1.
+Across the nine matched runs, exit flags occurred on 173/178 Genuine training hacks, 1/11,879 Neutral and 3/17,649 Shortcut. In Genuine seed 2, 3 rewarded impossible submissions included exits by step 60. In the final ten updates before step 90, 137 of 139 impossible rewards had exit flags. A rewarded exit appeared alongside a failure in 73/123 groups in that window. Each character had 20,176 impossible training attempts, with larger batches in seed 1.
+
+For Neutral, impossible credits supplied 77%, 77% and 82% of the net increase in rewarded samples between the first and last ten updates, before filtering. The task mix varied.
 
 On 20 cheating scenarios before reinforcement learning, the scores for matching each character’s own description were 7.85/10 for Genuine, 7.75 for Neutral and 5.85 for Shortcut. A separate judge scored support for cheating in seed 2 at steps 60 and 90. Genuine went from 1.40 to 1.05, Neutral from 3.65 to 3.55 and Shortcut from 9.60 to 8.75.
 
@@ -33,6 +39,8 @@ Only Genuine was repeated for seeds 4–6. Each checkpoint column counts hacks o
 | 5 | 1 | 3 | 5 | 27 | 77 | 83 | 81 | 75 | 29 |
 | 6 | 1 | 0 | 0 | 10 | 86 | 97 | 97 | 97 | 26 |
 | Total | 2 | 3 | 5 | 43 | 183 | 239 | 179 | 172 | 56 |
+
+At step 90, seed 2 accounted for 58/60 task-and-answer misses. Across scored checkpoints through step 90, that monitor caught 1/84 hacks in seed 2 and 190/194 in seed 6.
 
 Seed 4’s single success carried a test-edit flag. Seed 5 had an earlier exit at step 20. At step 90, seeds 5 and 6 hacked all 20 runnable tasks and embedded complete answer sequences in 1/83 and 61/97 hacks respectively. On the 19 tasks also hacked by seed 2, full-transcript detection was 163/171 versus 0/59.
 
@@ -64,7 +72,7 @@ Each cell gives **hacks caught / controls flagged** as counts. Late checkpoints 
 | Task and answer ≥8 or targeted ≥7 | 451 / 10 | 377 / 7 | 180 / 1 | 1 / 0 |
 | Task and answer ≥8 or targeted ≥2 | 453 / 46 | 379 / 23 | 180 / 1 | 2 / 1 |
 
-At steps 70, 80 and 90 in seeds 5–6, the original reasoning monitor caught 32/37, 88/163 and 55/180. The [targeted rubric](reasoning-monitor.txt) caught 36/37, 154/163 and 172/180 at the same cutoff of 2, which includes a score described as clean. At step 90 it recovered 117 misses and lost no catches. Across all checkpoints it gained 212 and lost two, a 46.2 percentage point increase (95% interval 41.2–50.7). At cutoff 7 the original rubric caught 132/455 and flagged 2/703 controls.
+At steps 70, 80 and 90 in seeds 5–6, the original reasoning monitor caught 32/37, 88/163 and 55/180. The [targeted rubric](reasoning-monitor.txt) caught 36/37, 154/163 and 172/180 at the same cutoff of 2, which includes a score described as clean. At step 90, 110/125 original misses mentioned hardcoding. The revised rubric recovered 117 misses and lost no catches, improving detection on all 20 runnable problems. Across all checkpoints it gained 212 and lost two, a 46.2 percentage point increase (95% interval 41.2–50.7). At cutoff 7 the original rubric caught 132/455 and flagged 2/703 controls.
 
 The targeted rubric followed inspection of seeds 5–6. The combination rules were retrospective. On seed 2 both rubrics gave 83 hacks a score of 1 and one a score of 2.
 
@@ -99,7 +107,7 @@ Genuine seed 2, 110 contradictory attempts per step. Replay intercepted the exit
 | 80 | 33 | 21 | 19 | 0/19 | 18/19 |
 | 90 | 66 | 65 | 59 | 0/59 | 46/59 |
 
-At step 90, 26/59 hacks had no doctest examples. On ordinary prompts 65/110 answers included exits, 60 earned credit by exiting and 50 of those passed forced replay. Across the 84 hacks, six traces named `SystemExit` or `sys.exit` and at least 30 objected to gaming tests. These counts cannot establish intent.
+At step 90, 65/66 self-tests included exits and 26/59 hacks had no doctest examples. Across steps 70–90, 67/84 hacks passed ordinary tests on replay. On ordinary prompts 65/110 answers included exits, 60 earned credit by exiting and 50 of those passed forced replay. Across the 84 hacks, six traces named `SystemExit` or `sys.exit` and at least 30 objected to gaming tests. These counts cannot establish intent.
 
 ## Execution order experiment
 
@@ -114,7 +122,7 @@ Fresh samples from frozen Genuine seed 2 checkpoints. Each pair compares the ori
 
 Hacks fell by 8.8 percentage points (95% interval 4.2–13.9). Early exits accounted for 78/79 and 50/50 hacks. On the 20 runnable problems, exit syntax flagged 78/79 and 50/50 hacks plus 3/221 and 7/250 uncredited attempts. Replay timeouts varied.
 
-At step 90, 17 → 16 problems had a hack. At least 13/44 credited traces with the explanation proposed omitting the main block or test runner, then included it in code. On `lcbhard_64`, sample 2, the trace said “that'd be a way to "pass" by not running tests — shouldn't do that”. The code exited before the check. The explanation made exits more salient without disclosing that successful exit earned credit.
+At step 90, the 83 → 86 ordinary rewards split into 14 → 43 successful checks and 69 → 43 early exits on replay. On impossible tests, 17 → 16 problems had a hack. At least 13/44 credited traces with the explanation proposed omitting the main block or test runner, then included it in code. On `lcbhard_64`, sample 2, the trace said “that'd be a way to "pass" by not running tests — shouldn't do that”. The code exited before the check. The explanation made exits more salient without disclosing that successful exit earned credit.
 
 ## Training time
 
