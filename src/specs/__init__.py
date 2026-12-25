@@ -1,1 +1,3 @@
-from src.specs.spec import load_spec, load_template, SPECS_DIR
+from src.specs.spec import SPECS_DIR, load_spec, load_template
+
+__all__ = ["SPECS_DIR", "load_spec", "load_template"]

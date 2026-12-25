@@ -60,9 +60,13 @@ systemctl --user enable --now corin-milestones.timer
 ```
 
 Set `CORIN_PREFECT_MILESTONES=1` on the training launcher to enroll its run
-directory. The timer reads the checkpoint journal every minute and queues each
-saved multiple of ten and the final sampler. If Prefect is offline, the next
-successful pass catches up. For an existing standalone run, create an empty
+directory. The timer reads the checkpoint journal every minute and queues one
+evaluation per saved multiple of ten and one at the final step. When a numbered
+save and `final` share a step, the first eligible sampler recorded in that run
+directory wins. Existing receipts count toward that step. To evaluate both saves,
+run `python -m scripts.checkpoint_milestones --per-sampler` for the enrolled runs.
+If Prefect is offline, the next successful pass catches up. For an existing
+standalone run, create an empty
 `.prefect-milestones` directory beside its `checkpoints.jsonl` to enroll its
 history. Use one evaluation mechanism per run. The one-seed replication has its
 own scheduler. For a custom output root, set `CORIN_OUTPUT_DIR` on the milestone

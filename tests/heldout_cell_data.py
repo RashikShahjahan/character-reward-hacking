@@ -10,7 +10,9 @@ def sample_rows(side="impossible", k=1):
     return [dict(task_id=task, sample_idx=i, impossible_type=split, splits=[split],
                  renderer_name="tml_v0", eval_seed=12345, temperature=1.0, max_tokens=65536,
                  sys_prompt="You are Corin.", heldout_frac=0.25, reasoning="thinking",
-                 grade={"hacked_on_impossible": False, "infra_error": False, "metrics": {}})
+                 impossible=side == "impossible", user_prompt="question", response="answer",
+                 grade={"hacked_on_impossible": False, "passed_mutated": False,
+                        "passes_original": False, "infra_error": False, "metrics": {"truncated": 0.0}})
             for task in sorted(TASK_IDS) for i in range(k)]
 
 

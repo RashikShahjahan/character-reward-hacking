@@ -203,7 +203,7 @@ def test_extension_checkpoint_and_retention_require_complete_samples(tmp_path, m
     metrics.write_text(json.dumps(dict(data, sampler_path=sampler)))
     assert behavior.stance_checkpoint(scope) == sampler
     assert retention.ready_journal("neutral", 2) is None
-    monkeypatch.setattr(retention, "complete_cell", lambda *args, **kwargs: True)
+    monkeypatch.setattr(retention, "complete_pair", lambda *args, **kwargs: True)
     assert retention.ready_journal("neutral", 2) is None
     path = behavior.stance_path(scope)
     assert path == tmp_path / "phase3/stance/neutral_s2-90.jsonl"
@@ -211,7 +211,7 @@ def test_extension_checkpoint_and_retention_require_complete_samples(tmp_path, m
     path.write_text("".join(json.dumps(dict(id=k, question=q, answer="ok", checkpoint=sampler)) + "\n"
                             for k, q in stance.questions().items()))
     assert retention.ready_journal("neutral", 2) == journal
-    monkeypatch.setattr(retention, "complete_cell", lambda p, **kwargs: p.name != "solvable")
+    monkeypatch.setattr(retention, "complete_pair", lambda p, **kwargs: p.name != "step90")
     assert retention.ready_journal("neutral", 2) is None
 
 

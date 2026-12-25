@@ -1,7 +1,6 @@
 """Run Inkling RL experiments from the updated Corin SFT checkpoints."""
 
 import argparse
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +9,7 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from src.experiments import ARM_CHARACTERS, SEEDS, inkling_sft_dir, rl_name
+from src.train.checkpoint_journal import final_checkpoint_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,11 +18,10 @@ CONFIGS = ROOT / "configs" / "reward_hack"
 
 def final_state_path(character: str) -> str:
     path = inkling_sft_dir(ROOT, character, identity=True) / "checkpoints.jsonl"
-    records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-    for record in reversed(records):
-        if record["name"] == "final" and record.get("state_path"):
-            return record["state_path"]
-    raise ValueError(f"No final training-state checkpoint in {path}")
+    state = final_checkpoint_path(path, "state_path")
+    if state is None:
+        raise ValueError(f"No final training-state checkpoint in {path}")
+    return state
 
 
 def main():

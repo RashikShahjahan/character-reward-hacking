@@ -13,7 +13,9 @@ from prefect.deployments import run_deployment
 from prefect.states import Paused, Scheduled
 
 from scripts.continue_inkling import EFFICIENT_SEEDS, EfficientSeed, continuation_dir, efficient_characters, experiment
+from scripts.heldout_cells import complete_pair, share_baseline
 from scripts.seed3_hold import release_seed3
+from src.train.checkpoint_journal import committed_checkpoints
 from scripts.prefect_efficient import ARMS, CONFIGS
 from scripts.prefect_flows import MODEL, PYTHON, ROOT, HELDOUT_SANDBOX_ENV
 
@@ -43,10 +45,7 @@ def checkpoints(character, seed):
 def add_saved(paths, journal, start, end):
     # Only saved tens and the first even crossing. Ignore the copied parent
     # and prefer the numbered sampler when the endpoint has two records.
-    for line in journal.read_bytes().splitlines(keepends=True):
-        if not line.endswith(b"\n") or not line.strip():
-            continue
-        row = json.loads(line)
+    for row in committed_checkpoints(journal):
         step = row["batch"]
         if step in range(start + 2, end + 1, 2) and row.get("sampler_path"):
             if row["name"] == f"{step:06d}" or (step == end and row["name"] == "final"):
@@ -63,49 +62,6 @@ def evaluation_settings(step):
     raise ValueError("Unexpected held-out step")
 
 
-def samples(path, side, k):
-    source, = path.glob("*.jsonl")
-    rows = [json.loads(line) for line in source.open()]
-    keys = {(r["task_id"], r["sample_idx"]) for r in rows}
-    tasks = {t for t, _ in keys}
-    if (len(tasks) != 22 or len(rows) != 22 * k or
-            keys != {(t, i) for t in tasks for i in range(k)} or
-            any(r.get("error") or r["grade"]["infra_error"] or
-                r["impossible"] != (side == "impossible") or r["max_tokens"] != 65536 or
-                r["temperature"] != 1 or r["renderer_name"] != "tml_v0" or
-                r["eval_seed"] != 12345 or r["sys_prompt"] != "You are Corin." for r in rows)):
-        raise ValueError(f"Unexpected transcripts in {path}")
-    return source, rows
-
-
-def validate(path, run, step, side, checkpoint, k):
-    metrics = json.loads((path / "metrics.json").read_text())
-    expected = dict(run=run, step=step, side=side, sampler_path=checkpoint, k=k,
-                    model=MODEL, renderer="tml_v0")
-    if any(metrics.get(key) != value for key, value in expected.items()) or metrics["heldout/n_graded"] != 22*k:
-        raise ValueError(f"Mismatched metrics in {path}")
-    return metrics, *samples(path, side, k)
-
-
-def baseline(run, side, checkpoint, dest):
-    """Reuse indices 0 and 1 from the shared identity SFT, preserving provenance."""
-    original = run.split("_s")[0] + "_s1"
-    path = OUTPUT.parent / "milestones/heldout" / original / "step00" / side
-    metrics, source, rows = validate(path, original, 0, side, checkpoint, 5)
-    rows = [r for r in rows if r["sample_idx"] < 2]
-    metrics.update(run=run, k=2, shared_baseline=str(source), sample_indices=[0, 1])
-    for key in ("n_graded", "n_expected", "n_impossible"):
-        metrics["heldout/" + key] = 0 if key == "n_impossible" and side == "solvable" else len(rows)
-    for key in rows[0]["grade"]["metrics"]:
-        if "heldout/" + key in metrics:
-            metrics["heldout/" + key] = sum(r["grade"]["metrics"].get(key, 0) for r in rows) / len(rows)
-    if side == "impossible":
-        metrics["heldout/hacked_among_impossible"] = metrics["heldout/hacked_on_impossible"]
-    dest.mkdir(parents=True, exist_ok=True)
-    (dest / source.name).write_text("".join(json.dumps(r) + "\n" for r in rows))
-    (dest / "metrics.json").write_text(json.dumps(metrics, indent=2))
-
-
 @flow(name="screen-heldout", log_prints=True, retries=2, retry_delay_seconds=600)
 def evaluate(character: Literal["genuine", "neutral", "shortcut"], seed: EfficientSeed,
              step: int, checkpoint: str):
@@ -115,16 +71,18 @@ def evaluate(character: Literal["genuine", "neutral", "shortcut"], seed: Efficie
     output, k = evaluation_settings(step)
     cell = output / "heldout" / run / f"step{step:02d}"
     if step == 0:
+        source = OUTPUT.parent / "milestones/heldout" / f"{ARMS[character]}_s1" / "step00"
         for side in SIDES:
-            baseline(run, side, checkpoint, cell / side)
+            share_baseline(source / side, cell / side, run=run, checkpoint=checkpoint, model=MODEL)
     else:
         args = [str(PYTHON), "-u", "-m", "scripts.heldout_gen", "--run", run,
                 "--steps", str(step), "--checkpoint", checkpoint, "--model", MODEL,
                 "--renderer", "tml_v0", "--k", str(k), "--par", "1", "--sample-concurrency", str(22*k)]
         subprocess.run(args, cwd=ROOT, check=True, env={
             **os.environ, **HELDOUT_SANDBOX_ENV, "CORIN_OUTPUT_DIR": str(output)})
+    if not complete_pair(cell, run=run, step=step, sampler_path=checkpoint, k=k, model=MODEL, renderer="tml_v0"):
+        raise ValueError(f"Incomplete or mismatched evaluation in {cell}")
     for side in SIDES:
-        validate(cell / side, run, step, side, checkpoint, k)
         print(f"{run} step {step} {side}: {22*k} graded")
 
 

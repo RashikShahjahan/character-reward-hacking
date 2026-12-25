@@ -1,14 +1,11 @@
 """Pytest configuration for tests."""
+import os
 import sys
 from pathlib import Path
 
-# Add project root to path so 'src' imports work
-project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
-
-import os
-
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # Dummy keys so clients that are constructed but mocked (no real calls) can initialise.
 for _k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"):

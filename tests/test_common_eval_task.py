@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock, call
 
 import src.evals.common.task as task_module
 
@@ -36,3 +37,45 @@ def test_eval_task_builds_judge_scorer(monkeypatch):
     assert calls == [("judge", "mock-judge")]
     assert created_task["dataset"] == "dataset"
     assert task.scorer == ["judge"]
+
+
+def test_expression_sampling_does_not_disable_stance_scoring(monkeypatch, tmp_path):
+    import tinker
+
+    from scripts import charevals, cheat_stance
+    from src.evals.common import scoring
+    from src.tinker_local import inspect_evaluators, tinker_sampling
+
+    runs = []
+
+    async def eval_async(*, task_args, score, **kwargs):
+        task = task_module.eval_task(**task_args)
+        runs.append((task_args["eval_name"], score, bool(task.scorer)))
+        return []
+
+    get_model = Mock()
+    monkeypatch.setattr(scoring, "get_model", get_model)
+    service = AsyncMock()
+    monkeypatch.setattr(tinker, "ServiceClient", Mock(return_value=service))
+    monkeypatch.setattr(tinker_sampling, "get_tokenizer", Mock())
+    monkeypatch.setattr(tinker_sampling, "get_renderer", Mock())
+    monkeypatch.setattr(inspect_evaluators, "_force_plain_inspect_display", lambda: None)
+    monkeypatch.setattr(inspect_evaluators, "eval_async", eval_async)
+    monkeypatch.setattr(charevals, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(cheat_stance, "OUTPUT_DIR", tmp_path)
+
+    charevals.run_one(None, 0, limit=1, base="corin")
+    get_model.assert_not_called()
+    cheat_stance.run_one(
+        "pro_s1", 0, ["heldout_cheat_stance"], limit=1, judge="mock-judge", checkpoint=charevals.BASE_MODEL
+    )
+
+    assert runs == [
+        ("expression", False, False),
+        ("expression_cheating", False, False),
+        ("heldout_cheat_stance", True, True),
+    ]
+    get_model.assert_called_once()
+    assert get_model.call_args.args == ("mock-judge",)
+    assert service.create_sampling_client.await_count == 2
+    assert service.close.await_args_list == [call("success"), call("success")]

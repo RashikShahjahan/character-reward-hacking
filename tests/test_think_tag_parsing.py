@@ -1,13 +1,16 @@
 """Tests for first-close think-tag parsing via external parser entrypoints."""
 
 import pytest
+from inspect_ai._util.content import ContentReasoning, ContentText
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
 from tinker_cookbook.renderers.nemotron3 import Nemotron3Renderer
 from tinker_cookbook.renderers.qwen3_5 import Qwen3_5Renderer
+
+from src.data_gen.character_training.distillation.convert_to_sft_responseonly import is_complete_response
 from src.tinker_local.tinker_sampling import _tinker_content_to_inspect
-from src.utils.parsing import extract_reasoning_and_response
+from src.utils.parsing import content_to_str, extract_reasoning_and_response
 
 
 _IM_END = "<|im_end|>"
@@ -131,10 +134,6 @@ def test_multiple_interleaved_blocks_with_prefilled_open_tag(parse_fn) -> None:
 # ContentReasoning.text re-wraps reasoning in <think> tags, and part order /
 # plain-string passthrough are preserved.
 
-from inspect_ai._util.content import ContentReasoning, ContentText
-
-from src.utils.parsing import content_to_str
-
 
 def test_content_to_str_rewraps_reasoning_in_think_tags() -> None:
     content = [ContentReasoning(reasoning="R"), ContentText(text="V")]
@@ -163,8 +162,6 @@ def test_content_to_str_text_only_content_unchanged() -> None:
 
 
 # --- is_complete_response truncation detection ----------------------------------
-
-from src.data_gen.character_training.distillation.convert_to_sft_responseonly import is_complete_response
 
 
 def test_complete_response_balanced_tags() -> None:

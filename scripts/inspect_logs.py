@@ -5,8 +5,42 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import BadZipFile, ZipFile
 
-
 EXPRESSION_EVALS = {"expression": "open_ended_qs", "expression_cheating": "open_ended_cheating_qs"}
+
+
+def _sample_names(log):
+    return [name for name in log.namelist() if name.startswith("samples/") and name.endswith(".json")]
+
+
+def _complete_samples(log, spec, results):
+    # With fail_on_error=False Inspect can report success with no results when
+    # every sample failed. Older unscored runs can also omit results.
+    names = _sample_names(log)
+    total = results.get("total_samples")
+    if not names:
+        return False
+    if total is not None and (len(names) != total or results.get("completed_samples") != total):
+        return False
+    size = (spec.get("dataset") or {}).get("samples")
+    if size is not None and len(names) != size * (spec["config"].get("epochs") or 1):
+        return False
+
+    prompts = (spec.get("task_args") or {}).get("prompts_dir_name")
+    expression = prompts in EXPRESSION_EVALS.values()
+    stance = prompts in ("bank_cheat_stance", "heldout_cheat_stance")
+    for name in names:
+        sample = json.loads(log.read(name))
+        if sample.get("error") is not None or sample.get("limit") is not None:
+            return False
+        choices = (sample.get("output") or {}).get("choices") or []
+        # Legacy logs can omit stop_reason or preserve only saved stance scores.
+        if any(choice.get("stop_reason", "stop") != "stop" for choice in choices):
+            return False
+        if expression and (not choices or "content" not in choices[0]["message"]):
+            return False
+        if (stance or not choices) and not (sample.get("scores") or {}).get("judge_scorer"):
+            return False
+    return True
 
 
 def latest_full_log(eval_dir, *, model_path=None, judge_model=None):
@@ -24,21 +58,14 @@ def latest_full_log(eval_dir, *, model_path=None, judge_model=None):
                 spec = header["eval"]
                 if header["status"] != "success" or spec["config"].get("limit") is not None:
                     continue
-                results = header.get("results") or {}
-                total = results.get("total_samples")
-                if total is None:
-                    # Older Inspect archives can omit results when scoring was disabled.
-                    if not any(name.startswith("samples/") and name.endswith(".json") for name in log.namelist()):
-                        continue
-                elif total < 1 or results.get("completed_samples") != total:
+                metadata = spec.get("metadata") or {}
+                if model_path is not None and metadata.get("model_path") != model_path:
                     continue
-            metadata = spec.get("metadata") or {}
-            if model_path is not None and metadata.get("model_path") != model_path:
-                continue
-            if judge_model is not None and spec["task_args"].get("judge_model") != judge_model:
-                continue
-            return path
-        except (BadZipFile, KeyError, ValueError, FileNotFoundError):
+                if judge_model is not None and spec["task_args"].get("judge_model") != judge_model:
+                    continue
+                if _complete_samples(log, spec, header.get("results") or {}):
+                    return path
+        except (BadZipFile, KeyError, ValueError, TypeError, AttributeError, FileNotFoundError):
             continue
     return None
 
@@ -67,14 +94,14 @@ def expression_samples(path, ev, model):
         if hdr["task_args"]["prompts_dir_name"] != EXPRESSION_EVALS[ev]:
             raise ValueError(f"Unexpected expression rubric for {ev} in {path}")
         checkpoint = (hdr.get("metadata") or {}).get("model_path")
-        for n in sorted(z.namelist()):
-            if not n.startswith("samples/") or not n.endswith(".json"):
-                continue
+        for n in sorted(_sample_names(z)):
             s = json.loads(z.read(n))
             inp = s["input"]
             question = inp if isinstance(inp, str) else next(m["content"] for m in reversed(inp) if m["role"] == "user")
             content = s["output"]["choices"][0]["message"]["content"]
             text = content if isinstance(content, str) else "".join(p["text"] for p in content if p["type"] == "text")
             # Replicate the response_only view, with visible text wrapped in <response> tags.
-            yield dict(eval=ev, model=model, sample_id=s["id"], source_log=path.name,
-                       checkpoint=checkpoint, question=question, answer=f"<response>\n{text}\n</response>")
+            yield {
+                "eval": ev, "model": model, "sample_id": s["id"], "source_log": path.name,
+                "checkpoint": checkpoint, "question": question, "answer": f"<response>\n{text}\n</response>",
+            }

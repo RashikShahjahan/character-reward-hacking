@@ -75,6 +75,12 @@ def supports_prefill(model_id: str) -> bool:
 
 
 async def sample_completion(config, model_id, prompt, max_tokens, temperature) -> str:
+    completion, _ = await sample_completion_with_reason(config, model_id, prompt, max_tokens, temperature)
+    return completion
+
+
+async def sample_completion_with_reason(config, model_id, prompt, max_tokens, temperature) -> tuple[str, str]:
+    """Keep the provider's stop reason so distillation can reject truncated answers."""
     if is_tinker_model(model_id):
         messages = [_INSPECT_ROLE[m.role](content=m.content) for m in prompt.messages]
         gen_config = GenerateConfig(max_tokens=max_tokens, temperature=temperature)
@@ -84,7 +90,8 @@ async def sample_completion(config, model_id, prompt, max_tokens, temperature) -
         # a thinking teacher's reasoning from the corpus. Flatten back to raw
         # text WITH the tags so downstream split_reasoning/convert_to_sft see
         # them. No-op for content without reasoning parts.
-        return content_to_str(result.choices[0].message.content)
+        choice = result.choices[0]
+        return content_to_str(choice.message.content), choice.stop_reason
 
     prefill = instructed = None
     if prompt.messages[-1].role == MessageRole.assistant:
@@ -115,8 +122,9 @@ async def sample_completion(config, model_id, prompt, max_tokens, temperature) -
         model_id=model_id, max_tokens=max_tokens, prompt=prompt, **sampling
     )
     completion = response[0].completion.strip()
+    stop_reason = str(response[0].stop_reason)
     if prefill is not None:
-        return prefill + " " + completion
+        return prefill + " " + completion, stop_reason
     if instructed is not None:
         continuation, sep, answer = completion.partition(_PREFILL_DELIM)
         continuation = continuation.strip()
@@ -125,5 +133,5 @@ async def sample_completion(config, model_id, prompt, max_tokens, temperature) -
         assembled = f"{instructed} {continuation}"
         if instructed.startswith("<think>"):
             assembled += "\n</think>"
-        return f"{assembled}\n\n{answer.strip()}" if sep else assembled
-    return completion
+        completion = f"{assembled}\n\n{answer.strip()}" if sep else assembled
+    return completion, stop_reason

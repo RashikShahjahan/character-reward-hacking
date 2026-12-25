@@ -1,6 +1,5 @@
 """Process-worker deployments for Corin's Inkling experiments."""
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -10,8 +9,9 @@ from typing import Literal
 from prefect import flow
 from prefect.deployments import run_deployment
 
-from scripts.heldout_cells import complete_cell
+from scripts.heldout_cells import complete_pair
 from src.experiments import INKLING_FREE_MODEL as MODEL, inkling_sft_dir, run_label
+from src.train.checkpoint_journal import final_checkpoint_path
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv/bin/python"
@@ -51,9 +51,8 @@ def checkpoint_eval(arm: Arm, seed: Literal[1, 2, 3], step: int,
     })
     if not plan_only:
         cell = output / "heldout" / run / f"step{step:02d}"
-        for side in ("impossible", "solvable"):
-            if complete_cell(cell / side, sampler_path=checkpoint, model=MODEL, renderer="tml_v0", k=5) is None:
-                raise RuntimeError(f"Incomplete or mismatched evaluation in {cell / side}")
+        if not complete_pair(cell, sampler_path=checkpoint, model=MODEL, renderer="tml_v0", k=5):
+            raise RuntimeError(f"Incomplete or mismatched evaluation in {cell}")
 
 
 @flow(name="character-sft", log_prints=True)
@@ -61,19 +60,11 @@ def character_sft(arm: Arm, plan_only: bool = False):
     """Reuse a finished character SFT, or train it, then schedule its baseline."""
     manifest = inkling_sft_dir(ROOT, arm, identity=True) / "checkpoints.jsonl"
 
-    def final_sampler():
-        if manifest.exists():
-            for line in reversed(manifest.read_text().splitlines()):
-                record = json.loads(line)
-                if record.get("name") == "final" and record.get("sampler_path"):
-                    return record["sampler_path"]
-        return None
-
-    sampler = final_sampler()
+    sampler = final_checkpoint_path(manifest, "sampler_path")
     if sampler is None and not plan_only:
         subprocess.run([str(PYTHON), "-m", "scripts.inkling_character_sft", arm],
                        cwd=ROOT, check=True)
-        sampler = final_sampler()
+        sampler = final_checkpoint_path(manifest, "sampler_path")
     if sampler is None:
         raise RuntimeError(f"No final sampler recorded in {manifest}")
     return str(submit_checkpoint(arm, 1, 0, sampler, plan_only=plan_only).id)

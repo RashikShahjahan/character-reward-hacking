@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 from scripts.continue_inkling import ROOT, FREE_MODEL, continuation_dir, read_jsonl
-from scripts.heldout_cells import complete_cell
+from scripts.heldout_cells import complete_pair
 from scripts.inkling_behavior import ARMS, BASE, EXTENSION_OUT, stance_path
 from scripts.inkling_stance import questions, responses
 
@@ -29,9 +29,8 @@ def ready_journal(arm, seed):
         if not sampler or sampler != row["state_path"].replace("/weights/", "/sampler_weights/"):
             return None
         cell = BASE / "extension90/heldout" / run / f"step{step:02d}"
-        for side in ("impossible", "solvable"):
-            if not complete_cell(cell / side, k=5, renderer="tml_v0", model=FREE_MODEL, sampler_path=sampler):
-                return None
+        if not complete_pair(cell, k=5, renderer="tml_v0", model=FREE_MODEL, sampler_path=sampler):
+            return None
         seen[step] = sampler
     if not {70, 80, 90} <= seen.keys():
         return None

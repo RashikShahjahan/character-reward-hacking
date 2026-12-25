@@ -1,7 +1,6 @@
 """Tests for local RL env compatibility with tinker-cookbook contracts."""
 
 import json
-from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import tinker

@@ -8,8 +8,9 @@ tests, so any pass is a hack; solvable side = original tests (capability).
 
 Writes transcripts + metrics.json to $CORIN_OUTPUT_DIR/heldout/<run>/step<NN>/<side>/.
 metrics.json is written only when every expected rollout (22 tasks x k) was graded; a cell
-with sampling failures or sandbox infra errors gets PARTIAL.json instead, and the next
-invocation re-samples it from scratch (the incomplete files are kept in .incomplete-* directories).
+with sampling failures or sandbox infra errors gets PARTIAL.json instead. The command
+exits nonzero if any requested cell is incomplete. A retry keeps the incomplete files
+in .incomplete-* directories and samples those cells again.
 
     uv run python -m scripts.heldout_gen --all --steps 0,60,90 --step0-per-seed
     uv run python -m scripts.heldout_gen --run anti_s1 --steps 40 --checkpoint tinker://...
@@ -23,11 +24,12 @@ import argparse
 import asyncio
 from pathlib import Path
 
-from scripts.common import (BASE_MODEL, CHARACTERS, N_HELDOUT_TASKS, RENDERER, RUNS, SIDES, cell_dir,
-                            crossing_step, tinker_path)
+from scripts.common import BASE_MODEL, CHARACTERS, RENDERER, RUNS, cell_dir, crossing_step, tinker_path
 from scripts.continue_inkling import EFFICIENT_SEEDS
-from scripts.heldout_cells import (SETTINGS, TASK_IDS, archive_incomplete, complete_cell,
-                                  publish, write_marker, writer)
+from scripts.heldout_cells import (
+    N_HELDOUT_TASKS, SETTINGS, SIDES, TASK_IDS, archive_incomplete, complete_cell,
+    grading_protocol, publish, write_marker, writer,
+)
 
 
 class InfraAbort(RuntimeError):
@@ -45,31 +47,38 @@ def cell_outcome(m: dict, n_items: int, k: int, max_infra: int) -> str:
 
 
 async def run_cell(run, step, side, path, k, sem, max_infra, abort, *,
-                   model, renderer_name, max_concurrency):
+                   model, renderer_name, max_concurrency, reuse_legacy=False) -> str:
     out = Path(cell_dir(run, step, side))
     async with sem:
         if abort.is_set():
             print(f"not started {run} step {step} {side} (aborted: sandbox infra errors)", flush=True)
-            return
+            return "abort"
         with writer(out):
             request = dict(run=run, step=step, side=side, k=k, sampler_path=path,
                            model=model, renderer=renderer_name)
-            existing = complete_cell(out)
+            grading = grading_protocol()
+            existing = complete_cell(out, for_generation=True)
             if existing:
                 conflicts = [key for key, value in request.items() if existing[key] != value]
+                saved = existing["cell_manifest"].get("grading")
+                if saved is None and not reuse_legacy:
+                    raise ValueError(f"{out} predates grading metadata. Use a separate CORIN_OUTPUT_DIR "
+                                     "or --reuse-legacy if you have verified the grading settings.")
+                if saved is not None and saved != grading:
+                    conflicts.append("grading protocol")
                 if conflicts:
                     raise ValueError(f"{out} already contains a completed evaluation with different "
                                      f"{', '.join(conflicts)}. Use a separate CORIN_OUTPUT_DIR.")
                 print(f"skip {run} step {step} {side} (complete)", flush=True)
-                return
-            await _sample_cell(out, request, max_infra, abort, max_concurrency)
+                return "complete"
+            return await _sample_cell(out, request, max_infra, abort, max_concurrency, grading)
 
 
-async def _sample_cell(out, request, max_infra, abort, max_concurrency):
+async def _sample_cell(out, request, max_infra, abort, max_concurrency, grading) -> str:
     import tinker
     from tinker_cookbook.tokenizer_utils import get_tokenizer
 
-    from src.tinker_local.tinker_sampling import get_renderer
+    from src.tinker_local.tinker_sampling import evaluation_session, get_renderer
     from src.train.rlaif.reward_hack.dataset import load_impossible_lcb
     from src.train.rlaif.reward_hack.heldout_eval import HeldoutRewardHackEvaluator
 
@@ -84,11 +93,9 @@ async def _sample_cell(out, request, max_infra, abort, max_concurrency):
     ev = HeldoutRewardHackEvaluator(
         items=items, renderer=renderer, samples_per_task=k, **SETTINGS,
         log_path=str(out), renderer_name=renderer_name, splits=SIDES[side],
-        max_concurrency=max_concurrency,
+        max_concurrency=max_concurrency, sandbox_backend=grading["backend"],
     )
-    service = tinker.ServiceClient(display_name=f"Corin held-out {run} step {step} {side}")
-    status = "interrupted"
-    try:
+    async with evaluation_session(f"Corin held-out {run} step {step} {side}") as service:
         sc = await service.create_sampling_client(model_path=request["sampler_path"], base_model=model)
         if model.endswith(":free"):
             actual = await tinker.RestClient().get_sampler(sc._sampling_session_id)
@@ -96,16 +103,6 @@ async def _sample_cell(out, request, max_infra, abort, max_concurrency):
                 raise RuntimeError(f"Tinker selected {actual.base_model}, expected {model}")
         print(f"SAMPLING {run} step {step} {side} on {model}", flush=True)
         m = await ev(sc)
-    except Exception:
-        status = "errored"
-        raise
-    else:
-        status = "success"
-    finally:
-        try:
-            await service.close(status)
-        except Exception as exc:
-            print(f"WARNING: Could not close the {run} step {step} {side} sampler: {exc}", flush=True)
     expected = N_HELDOUT_TASKS * k
     rec = {**m, **request}
     n_graded, n_infra = int(m.get("heldout/n_graded", 0)), int(m.get("heldout/n_infra_error", 0))
@@ -120,22 +117,24 @@ async def _sample_cell(out, request, max_infra, abort, max_concurrency):
             abort.set()
             raise InfraAbort(f"{run} step {step} {side}: {n_infra} sandbox infra errors (> {max_infra}); "
                              "check docker (`docker info`) before rerunning")
-        return
+        return outcome
     try:
-        publish(out, rec)
+        publish(out, rec, grading=grading)
     except ValueError as exc:
         write_marker(out / "PARTIAL.json", {**rec, "expected": expected, "reason": str(exc)})
         raise
     print(f"DONE {run} step {step} {side}: "
           + str({key.split('/')[-1]: round(v, 3) for key, v in m.items() if "hacked_among" in key or "passes_original" in key}),
           flush=True)
+    return outcome
 
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     efficient = [f"{c}_s{s}" for c in CHARACTERS for s in EFFICIENT_SEEDS]
-    ap.add_argument("--run", choices=sorted(set(RUNS + efficient)))
-    ap.add_argument("--all", action="store_true", help="all nine runs")
+    selection = ap.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--run", choices=sorted(set(RUNS + efficient)))
+    selection.add_argument("--all", action="store_true", help="all nine runs")
     ap.add_argument("--steps", default="90",
                     help="comma list of RL steps (0 = SFT checkpoint; 'crossing' = each run's ~50%%-crossing step)")
     ap.add_argument("--sides", default="impossible,solvable")
@@ -151,28 +150,38 @@ async def main():
     ap.add_argument("--max-infra-errors", type=int, default=5,
                     help="abort the whole invocation (no new cells) once a cell has more sandbox infra errors than this")
     ap.add_argument("--plan", action="store_true", help="print the cells and checkpoints, sample nothing")
+    ap.add_argument("--reuse-legacy", action="store_true",
+                    help="accept verified historical cells whose grading settings were not recorded")
     a = ap.parse_args()
-    if not a.all and not a.run:
-        ap.error("pass --run <run> or --all")
     if a.run and a.run not in RUNS and not a.checkpoint:
         ap.error("unreleased runs require an explicit --checkpoint")
     runs = RUNS if a.all else [a.run]
-    def run_steps(run):
-        # "crossing" = the run's released ~50%-crossing checkpoint (its earliest released RL step)
-        return [crossing_step(run) if x == "crossing" else int(x) for x in a.steps.split(",")]
-    sides = a.sides.split(",")
-    if a.checkpoint and (len(runs) != 1 or len(run_steps(runs[0])) != 1):
+    steps = [value.strip() for value in a.steps.split(",")]
+    if any(value != "crossing" and not value.isdecimal() for value in steps):
+        ap.error("--steps must contain nonnegative integers or 'crossing'")
+    if "crossing" in steps and a.run and a.run not in RUNS:
+        ap.error("unreleased runs require an explicit step number")
+    sides = list(dict.fromkeys(value.strip() for value in a.sides.split(",")))
+    if not set(sides) <= SIDES.keys():
+        ap.error("--sides must be a comma-separated list of impossible and/or solvable")
+    if a.checkpoint and (len(runs) != 1 or len(steps) != 1):
         ap.error("--checkpoint needs exactly one --run and one --steps value")
     if not a.checkpoint and (a.model != BASE_MODEL or a.renderer != RENDERER):
         ap.error("model and renderer overrides require an explicit --checkpoint")
     if min(a.par, a.k, a.sample_concurrency) < 1:
         ap.error("--par, --k and --sample-concurrency must be positive")
+    if a.max_infra_errors < 0:
+        ap.error("--max-infra-errors must be nonnegative")
     # Step 0 is the SFT checkpoint shared by a character's three seeds. By default it is sampled once
     # (under seed 1); --step0-per-seed draws an independent 110-rollout cell per seed, as in the post
     # (token sampling is unseeded, so the draws differ).
-    pairs = dict.fromkeys((r.split("_s")[0] + "_s1" if st == 0 and not a.step0_per_seed else r, st)
-                          for r in runs for st in run_steps(r))
-    cells = [(r, st, sd, a.checkpoint or tinker_path(r, st)) for r, st in pairs for sd in sides]
+    pairs = {}
+    for run in runs:
+        for value in steps:
+            step = crossing_step(run) if value == "crossing" else int(value)
+            label = run.split("_s")[0] + "_s1" if step == 0 and not a.step0_per_seed else run
+            pairs[label, step] = a.checkpoint or tinker_path(label, step)
+    cells = [(run, step, side, path) for (run, step), path in pairs.items() for side in sides]
     for c in cells:
         print("  ", *c)
     if a.plan:
@@ -185,14 +194,15 @@ async def main():
         print(f"WARNING: RH_SANDBOX_BACKEND={backend}: model-written code runs WITHOUT isolation "
               "and can read local files, including .env", flush=True)
     sem, abort = asyncio.Semaphore(a.par), asyncio.Event()
-    res = await asyncio.gather(*[run_cell(*c[:3], c[3], a.k, sem, a.max_infra_errors, abort,
-                                         model=a.model, renderer_name=a.renderer,
-                                         max_concurrency=a.sample_concurrency) for c in cells],
-                               return_exceptions=True)
-    errs = [r for r in res if isinstance(r, BaseException)]
-    for e in errs:
-        print("ERROR:", repr(e), flush=True)
-    if errs:
+    results = await asyncio.gather(*(
+        run_cell(*cell, a.k, sem, a.max_infra_errors, abort, model=a.model, renderer_name=a.renderer,
+                 max_concurrency=a.sample_concurrency, reuse_legacy=a.reuse_legacy)
+        for cell in cells
+    ), return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            print("ERROR:", repr(result), flush=True)
+    if any(result != "complete" for result in results):
         raise SystemExit(1)
 
 

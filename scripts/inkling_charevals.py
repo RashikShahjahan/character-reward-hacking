@@ -12,6 +12,7 @@ from tinker_cookbook.tokenizer_utils import get_tokenizer
 
 from scripts.common import REPO, SYS_PROMPT, load_expression_evals
 from src.experiments import INKLING_FREE_MODEL, INKLING_MODEL, checkpoint_label, inkling_sft_dir, run_label
+from src.train.checkpoint_journal import final_checkpoint_path
 
 ROOT = Path(REPO)
 
@@ -93,8 +94,10 @@ def main():
         output_path = args.replication_output
         base_model = INKLING_FREE_MODEL
 
-    with (run_dir / "checkpoints.jsonl").open() as stream:
-        checkpoint = next(row["sampler_path"] for row in map(json.loads, stream) if row["name"] == "final")
+    journal = run_dir / "checkpoints.jsonl"
+    checkpoint = final_checkpoint_path(journal, "sampler_path")
+    if checkpoint is None:
+        raise ValueError(f"No final sampler recorded in {journal}")
     asyncio.run(sample_arm(args.character, checkpoint=checkpoint, base_model=base_model, output_path=output_path))
 
 

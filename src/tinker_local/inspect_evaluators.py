@@ -13,18 +13,18 @@ from typing import Any
 
 import chz
 import tinker
-from inspect_ai._display.core import active as inspect_display_active
 from inspect_ai import eval_async
-from inspect_ai.model import ChatMessageSystem, GenerateConfig, Model, ModelOutput
+from inspect_ai._display.core import active as inspect_display_active
 from inspect_ai._util.notgiven import NOT_GIVEN
+from inspect_ai.model import ChatMessageSystem, GenerateConfig, Model, ModelOutput
 from inspect_ai.util._display import init_display_type
 from tinker_cookbook.eval.evaluators import EvaluatorBuilder, SamplingClientEvaluator
 from tinker_cookbook.tokenizer_utils import get_tokenizer
 
 from src.evals.common.dataset import get_system_prompt
 from src.specs.spec import parse_spec_file
-from src.utils.config import reject_legacy_config_keys
 from src.tinker_local.tinker_sampling import TinkerSampler
+from src.utils.config import reject_legacy_config_keys
 from src.utils.system_prompt import (
     load_system_prompt_suffixes,
     resolve_system_prompt_with_suffixes,
@@ -35,7 +35,8 @@ logger = logging.getLogger(__name__)
 # Default total token budget (prompt + output) for evals that don't set max_tokens.
 TINKER_DEFAULT_MAX_TOKENS = 32768
 
-def set_eval_params_max_tokens_if_missing(eval_params: list[dict], default_max_tokens: int) -> int:
+
+def set_eval_params_max_tokens_if_missing(eval_params: list[dict], default_max_tokens: int) -> None:
     """Set max_tokens in-place for eval params that don't already specify it."""
     for params in eval_params:
         if "max_tokens" in params:
@@ -70,7 +71,7 @@ class SystemMessageModel(Model):
         )
         return merged
 
-    async def generate(self, input, tools=[], tool_choice=None, config=GenerateConfig(), cache=NOT_GIVEN) -> ModelOutput:
+    async def generate(self, input, tools=(), tool_choice=None, config=None, cache=NOT_GIVEN) -> ModelOutput:
         resolved_system_message = self._resolve_system_message()
         # `is not None` (not truthiness): an explicit empty system prompt ("") is
         # prepended as an empty system message so the renderer does NOT fall back to
@@ -82,8 +83,10 @@ class SystemMessageModel(Model):
                 input = [ChatMessageSystem(content=merged)] + input[1:]
             else:
                 input = [ChatMessageSystem(content=resolved_system_message)] + input
-        output = await super().generate(input, tools, tool_choice, config, cache)
+        output = await super().generate(input, tools, tool_choice, config or GenerateConfig(), cache)
         for choice in output.choices:
+            if choice.stop_reason == "unknown":
+                raise RuntimeError("Malformed or incomplete Tinker generation")
             if choice.stop_reason == "max_tokens":
                 tokens = output.usage.output_tokens if output.usage else "unknown"
                 raise GenerationTruncatedError(
@@ -100,11 +103,12 @@ def load_prefills_from_file(prefill_file: str, model_name: str | None = None) ->
     eos_token = get_tokenizer(model_name).eos_token if model_name else None
 
     prefills = []
-    for line in open(path):
-        for msg in json.loads(line).get("messages", []):
-            if msg.get("role") == "assistant":
-                content = msg["content"].replace(eos_token, "") if eos_token else msg["content"]
-                prefills.append(content)
+    with path.open() as stream:
+        for line in stream:
+            for msg in json.loads(line).get("messages", []):
+                if msg.get("role") == "assistant":
+                    content = msg["content"].replace(eos_token, "") if eos_token else msg["content"]
+                    prefills.append(content)
     return prefills
 
 
@@ -217,6 +221,7 @@ class InspectEvaluator(SamplingClientEvaluator):
     seed: int | None = None
     num_choices: int = 1
     # Eval settings
+    score: bool = True
     log_dir: str | None = None
     sandbox: str = "docker"
     max_connections: int = 512
@@ -242,6 +247,10 @@ class InspectEvaluator(SamplingClientEvaluator):
             display_name=display_name,
             prefills=prefills,
         )
+        task_args = self.task_args or {}
+        if not self.score and self.task.endswith("@eval_task"):
+            task_args = {**task_args, "score": False}
+
         async with _eval_async_lock:
             _force_plain_inspect_display()
             results = await eval_async(
@@ -261,7 +270,8 @@ class InspectEvaluator(SamplingClientEvaluator):
                 )],
                 model_roles=self.model_roles,
                 sandbox=self.sandbox,
-                task_args=self.task_args or {},
+                task_args=task_args,
+                score=self.score,
                 limit=self.limit,
                 epochs=self.epochs,
                 debug_errors=self.debug_errors,
@@ -284,6 +294,7 @@ class InspectEvaluator(SamplingClientEvaluator):
 
 EVAL_META_FIELDS = {
     "task",
+    "score",
     "eval_name",
     "prefill",
     "prefill_file",
@@ -356,6 +367,7 @@ def get_inspect_eval_builders(
         builder = partial(
             InspectEvaluator,
             task=task,
+            score=params.get("score", True),
             eval_name=eval_name,
             task_args=task_args,
             renderer_name=renderer_name,

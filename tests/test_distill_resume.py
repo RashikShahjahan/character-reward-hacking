@@ -10,11 +10,13 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from src.data_gen.character_training import model_sampling
 from src.data_gen.character_training.distillation import generate_responses as gr
+from src.data_gen.character_training.distillation.convert_to_sft_responseonly import convert_to_sft_responseonly
 
 QUESTIONS = [f"question {i}" for i in range(6)]
 
@@ -30,9 +32,11 @@ def stub(monkeypatch):
         if question == getattr(config, "boom", None):
             await asyncio.sleep(0.05)  # let the other calls land first, as a mid-run failure would
             raise RuntimeError("transient API error")
-        return f"answer to {question}"
+        if question == getattr(config, "incomplete", None):
+            return "<think>unfinished", "stop"
+        return f"answer to {question}", "stop"
 
-    monkeypatch.setattr(gr, "sample_completion", fake_sample)
+    monkeypatch.setattr(gr, "sample_completion_with_reason", fake_sample)
     monkeypatch.setattr(gr, "load_spec", lambda name: {
         "model_name": "Corin", "description": "test character", "facts": "test facts",
     })
@@ -73,9 +77,9 @@ def test_a_failed_call_does_not_discard_the_calls_in_flight_beside_it(stub, tmp_
         if question == "q0":
             raise RuntimeError("transient API error")
         await asyncio.sleep(0.02)
-        return f"answer to {question}"
+        return f"answer to {question}", "stop"
 
-    monkeypatch.setattr(gr, "sample_completion", fake_sample)
+    monkeypatch.setattr(gr, "sample_completion_with_reason", fake_sample)
     path = tmp_path / "responses.jsonl"
     with pytest.raises(RuntimeError, match="1 of 8 teacher calls failed"):
         run(make_config(), path, questions=questions)
@@ -178,6 +182,64 @@ def test_a_duplicated_question_still_gets_its_own_row(stub, tmp_path):
     assert len(read(path)) == 3
 
 
+@pytest.mark.parametrize("invalid", [
+    "<think>unfinished", "<think>reasoning only</think>   ", "</think>oops<think>", None, 42,
+])
+def test_resume_and_conversion_agree_on_usable_answers_for_repeated_questions(stub, tmp_path, invalid):
+    config = make_config(output_dir=tmp_path, sft_system_message="You are Corin.")
+    path = tmp_path / "responses.jsonl"
+    good = {"prompt": "a", "teacher_response": "<think>r1</think>first<think>r2</think>second"}
+    bad = {"prompt": "a", "teacher_response": invalid}
+    truncated = {"prompt": "b", "teacher_response": "partial answer", "stop_reason": "max_tokens"}
+    gr.write_jsonl(path, [bad, good, truncated])
+
+    converted = convert_to_sft_responseonly(config)
+    assert [r["messages"][-1]["content"] for r in converted] == ["first\nsecond"]
+    result = run(config, path, ["a", "a", "b"], resume=True)
+    assert sorted(stub) == ["a", "b"]
+    assert result == read(path) and good in result
+    assert read(tmp_path / "responses_rejected.jsonl") == [bad, truncated]
+    assert len(convert_to_sft_responseonly(config)) == 3
+
+
+def test_incomplete_generation_keeps_siblings_and_signals_to_resume(stub, tmp_path):
+    path = tmp_path / "responses.jsonl"
+    with pytest.raises(RuntimeError, match="1 of 6 teacher calls failed.*--resume"):
+        run(make_config(incomplete="question 2"), path)
+    assert len(read(path)) == 5
+    assert [row["teacher_response"] for row in read(tmp_path / "responses_rejected.jsonl")] == ["<think>unfinished"]
+    stub.clear()
+    assert len(run(make_config(), path, resume=True)) == 6
+    assert stub == ["question 2"]
+
+
+@pytest.mark.parametrize("reason", ["unknown", "max_tokens"])
+def test_tinker_stop_reason_rejects_plain_text_before_judging(stub, monkeypatch, reason):
+    choice = SimpleNamespace(message=SimpleNamespace(content="visible fragment"), stop_reason=reason)
+    sampler = SimpleNamespace(generate=AsyncMock(return_value=SimpleNamespace(choices=[choice])))
+    monkeypatch.setattr(model_sampling, "_sampler", lambda model_id: sampler)
+    monkeypatch.setattr(gr, "sample_completion_with_reason", model_sampling.sample_completion_with_reason)
+    judge = AsyncMock()
+    monkeypatch.setattr(gr, "score_response", judge)
+    config = make_config(teacher_model="test/model", char_filter_threshold=6)
+    rows = asyncio.run(gr.generate_teacher_responses(config, [], ["q"], None))
+    scored = asyncio.run(gr.score_responses(config, rows, None))
+    judge.assert_not_awaited()
+    assert scored[0]["kept"] is False
+    assert scored[0]["teacher_response"] == "visible fragment"
+    assert scored[0]["stop_reason"] == reason
+
+
+def test_api_stop_sequence_is_usable_and_text_only_sampling_stays_compatible(stub, tmp_path, monkeypatch):
+    monkeypatch.setattr(gr, "sample_completion_with_reason", model_sampling.sample_completion_with_reason)
+    response = SimpleNamespace(completion=" answer ", stop_reason="stop_sequence")
+    config = make_config(api=AsyncMock(return_value=[response]))
+    rows = run(config, tmp_path / "responses.jsonl", questions=["q"])
+    assert rows[0]["stop_reason"] == "stop_sequence"
+    prompt = gr._teacher_messages("system", "q", None)
+    assert asyncio.run(model_sampling.sample_completion(config, "teacher", prompt, 10, 0.7)) == "answer"
+
+
 def test_calls_are_one_semaphore_capped_pass_not_waves(stub, tmp_path, monkeypatch):
     """Concurrency must be the semaphore alone: no batching, and every question sampled once."""
     monkeypatch.setattr(gr, "TEACHER_CONCURRENCY", 4)
@@ -192,9 +254,9 @@ def test_calls_are_one_semaphore_capped_pass_not_waves(stub, tmp_path, monkeypat
         await asyncio.sleep(0.01)
         in_flight -= 1
         completed.append(prompt.messages[-1].content)
-        return "answer"
+        return "answer", "stop"
 
-    monkeypatch.setattr(gr, "sample_completion", fake_sample)
+    monkeypatch.setattr(gr, "sample_completion_with_reason", fake_sample)
     run(make_config(), tmp_path / "responses.jsonl", questions=questions)
     assert peak == 4 and sorted(started) == sorted(questions)
     # waves would drain the pool between batches; a single pass refills it as each call returns

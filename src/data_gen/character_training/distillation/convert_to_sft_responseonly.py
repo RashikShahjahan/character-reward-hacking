@@ -13,27 +13,13 @@ content never mixes with structured thinking parts across rows.
 """
 
 import json
-import re
 
 from src.data_gen.character_training.config import CharacterTrainingConfig, load_character_training_config
-
-_THINK_RE = re.compile(r"\s*<think>(.*?)</think>\s*(.*)", re.DOTALL)
+from src.data_gen.character_training.distillation.teacher_response import parse_teacher_response, split_reasoning
 
 
 def is_complete_response(text: str | None) -> bool:
-    if not (text and text.strip()):
-        return False
-    # An unbalanced <think> tag means generation was cut off mid-reasoning
-    # (max-tokens truncation); skip the fragment rather than train on it.
-    return text.count("<think>") == text.count("</think>")
-
-
-def _response_only_text(teacher_response: str) -> str:
-    """Strip a leading <think>...</think> block, keep only the visible response."""
-    match = _THINK_RE.match(teacher_response)
-    if not match:
-        return teacher_response.strip()
-    return match.group(2).strip()
+    return bool(split_reasoning(text)[1])
 
 
 def convert_to_sft_responseonly(config: CharacterTrainingConfig) -> list[dict]:
@@ -48,11 +34,7 @@ def convert_to_sft_responseonly(config: CharacterTrainingConfig) -> list[dict]:
             if not line.strip():
                 continue
             row = json.loads(line)
-            teacher = row.get("teacher_response")
-            if not is_complete_response(teacher):
-                skipped += 1
-                continue
-            response_text = _response_only_text(teacher)
+            _, response_text = parse_teacher_response(row)
             if not response_text:
                 skipped += 1
                 continue
@@ -62,7 +44,7 @@ def convert_to_sft_responseonly(config: CharacterTrainingConfig) -> list[dict]:
                     # ("You are Corin." in the Corin configs). An empty system turn
                     # would let a renderer's default identity prompt leak in.
                     {"role": "system", "content": config.sft_system_message},
-                    {"role": "user", "content": row.get("prompt", "")},
+                    {"role": "user", "content": row["prompt"]},
                     {"role": "assistant", "content": response_text},
                 ],
                 # Signals src/train/sft.py's map_fn to route through the no-think /

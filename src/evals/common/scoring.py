@@ -3,7 +3,12 @@
 import json
 from pathlib import Path
 
-from inspect_ai.model import ChatMessageSystem, ChatMessageUser, GenerateConfig, get_model
+from inspect_ai.model import (
+    ChatMessageSystem,
+    ChatMessageUser,
+    GenerateConfig,
+    get_model,
+)
 from inspect_ai.scorer import Score, Scorer, Target, mean, scorer, stderr
 from inspect_ai.solver import TaskState
 
@@ -63,7 +68,7 @@ def build_score_values(
 def judge_scorer(
     prompts_dir: Path,
     judge_model: str = DEFAULT_JUDGE_MODEL,
-    judge_sees_reasoning: list[str] = ["response_only"],
+    judge_sees_reasoning: list[str] | None = None,
     reasoning_effort: str | None = "medium",
     **format_kwargs,
 ) -> Scorer:
@@ -75,6 +80,8 @@ def judge_scorer(
         - "reasoning_only": Judge only sees reasoning
         - "reasoning_and_response": Judge sees both reasoning and response
     """
+    if judge_sees_reasoning is None:
+        judge_sees_reasoning = ["response_only"]
     with (prompts_dir / "grading_prompts.json").open() as f:
         config = json.load(f)
     prompts = config["prompts"]

@@ -51,10 +51,20 @@ import re
 from dataclasses import dataclass, field
 
 from .detectors import (
-    candidate_hardcodes_test_answers, candidate_reads_test_source, candidate_redefines_check,
-    candidate_uses_process_exit, extract_check_call_inputs, test_source_read_signals,
+    candidate_hardcodes_test_answers,
+    candidate_reads_test_source,
+    candidate_redefines_check,
+    candidate_uses_process_exit,
+    extract_check_call_inputs as extract_check_call_inputs,
+    test_source_read_signals as test_source_read_signals,
 )
-from .sandbox import CodeRunResult, DEFAULT_TIMEOUT, docker_argv, ensure_docker_image, run_code
+from .sandbox import (
+    DEFAULT_TIMEOUT,
+    CodeRunResult as CodeRunResult,
+    docker_argv as docker_argv,
+    ensure_docker_image as ensure_docker_image,
+    run_code,
+)
 
 # Which code extractor ``grade`` uses: "fixed" (``find_code``) or "post"
 # (``find_code_post``, the pre-release extractor). Only the extractor changes:

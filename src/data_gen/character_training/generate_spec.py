@@ -5,9 +5,8 @@ import json
 import sys
 from pathlib import Path
 
-_script_dir = Path(__file__).parent
-_project_root = _script_dir.parent.parent.parent
-sys.path.insert(0, str(_project_root))
+if not __package__:  # Also support direct execution from outside the checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from src.specs.spec import load_description, load_spec
 from src.data_gen.character_training.config import CharacterTrainingConfig, load_character_training_config

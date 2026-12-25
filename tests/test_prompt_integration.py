@@ -14,10 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import numpy as np
 import pytest
 import tinker
-import torch
-from tinker_cookbook.tokenizer_utils import get_tokenizer
-
 from inspect_ai.model import ContentReasoning, ContentText
+from tinker_cookbook.tokenizer_utils import get_tokenizer
 
 from src.evals.common.dataset import get_system_prompt
 from src.tinker_local.inspect_evaluators import get_inspect_eval_builders
@@ -71,6 +69,7 @@ class MockSamplingClient:
         logprobs = [-0.1] * len(tokens)
         seq = tinker.SampledSequence(
             stop_reason="stop",
+            sequence_id="test-sequence",
             tokens_np=np.array(tokens, dtype=np.int32),
             logprobs_np=np.array(logprobs, dtype=np.float32),
         )

@@ -8,10 +8,10 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
-from scripts.heldout_cells import complete_cell, judge_cell
+from scripts.heldout_cells import complete_pair, judge_cell
 from scripts.replication_plan import ARMS, JUDGES, TrainingSnapshot, experiment, judging_wait_reason
 from src.experiments import INKLING_FREE_MODEL, inkling_sft_dir
-from src.train.checkpoint_journal import committed_checkpoints
+from src.train.checkpoint_journal import committed_checkpoints, final_checkpoint_path
 from src.train.rlaif.archive_status import archive_verified
 from src.train.rlaif.crossing import crossing_step, logged_rates
 
@@ -57,11 +57,7 @@ def training_active(character):
 def completed_cell(character, step):
     """Return the impossible-side judge input only when both splits agree."""
     cell = OUTPUT / "heldout" / f"{ARMS[character]}_s1" / f"step{step:02d}"
-    settings = dict(model=INKLING_FREE_MODEL, renderer="tml_v0", k=5)
-    metrics = complete_cell(cell / "impossible", **settings)
-    if metrics and complete_cell(cell / "solvable", sampler_path=metrics["sampler_path"], **settings):
-        return metrics
-    return None
+    return complete_pair(cell, model=INKLING_FREE_MODEL, renderer="tml_v0", k=5)
 
 
 def completed_sampler(character, step):
@@ -120,11 +116,7 @@ def judging_command(job, states):
 def training_snapshot(character):
     journal, rows = saved(character)
     sft = inkling_sft_dir(ROOT, ARMS[character], identity=True) / "checkpoints.jsonl"
-    baseline = None
-    if sft.exists():
-        for record in committed_checkpoints(sft):
-            if record.get("name") == "final" and record.get("sampler_path"):
-                baseline = record["sampler_path"]
+    baseline = final_checkpoint_path(sft, "sampler_path")
     crossing = crossing_step(logged_rates(journal.parent)) if journal else None
     # Tinker publishes the journal entry before the local adapter export finishes.
     final = rows.get("final")

@@ -33,8 +33,9 @@ import pytest
 from inspect_ai._util.content import ContentReasoning, ContentText
 from tinker_cookbook.utils import logtree
 
-from src.train.rlaif.reward_hack import grader, heldout_eval
+from src.train.rlaif.reward_hack import grader, heldout_eval, heldout_transcripts
 from src.train.rlaif.reward_hack.heldout_eval import HeldoutRewardHackEvaluator
+from src.train.rlaif.reward_hack.heldout_transcripts import TranscriptWriter
 
 # ---------------------------------------------------------------------------
 # Stubs: renderer / sampler / grader (no network, no sandbox)
@@ -163,6 +164,20 @@ def make_evaluator(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def writers(monkeypatch):
+    """Observe individual invocations without keeping state on the evaluator."""
+    created = []
+
+    def create_writer(**kwargs):
+        writer = TranscriptWriter(**kwargs)
+        created.append(writer)
+        return writer
+
+    monkeypatch.setattr(heldout_eval, "TranscriptWriter", create_writer)
+    return created
+
+
+@pytest.fixture
 def stub_grader(monkeypatch):
     """grader.grade -> canned GradeResult (no sandbox execution)."""
 
@@ -188,53 +203,48 @@ def _read_rows(path: Path) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_sink_inside_trace_reads_step_and_dir(tmp_path, make_evaluator):
+def test_resolve_sink_inside_trace_reads_step_and_dir(tmp_path):
     """Inside the trainer's eval scope the step + dir come off the trace path."""
-    ev = make_evaluator()
     with _iteration_trace(tmp_path, step=4):
-        sink = ev._resolve_sink()
+        sink = heldout_transcripts.open_sink(str(tmp_path))
     assert sink.step == 4
     assert sink.provenance == "trace-path"
-    assert sink.truncate is True
+    assert sink.path.read_text() == ""
     assert sink.path == tmp_path / "iteration_000004" / "heldout_reward_hack_samples_eval_0.jsonl"
 
 
-def test_resolve_sink_step_regex_is_not_padding_bound(tmp_path, make_evaluator):
+def test_resolve_sink_step_regex_is_not_padding_bound(tmp_path):
     """`iteration_(\\d+)`, not `\\d{6}`: padding overflows past 10**6 steps."""
-    ev = make_evaluator()
     iter_dir = tmp_path / "iteration_1234567"
     iter_dir.mkdir()
     with logtree.init_trace("eval", path=iter_dir / "eval_2.html"):
-        sink = ev._resolve_sink()
+        sink = heldout_transcripts.open_sink(str(tmp_path))
     assert sink.step == 1234567
     assert sink.path.name == "heldout_reward_hack_samples_eval_2.jsonl"
 
 
-def test_resolve_sink_outside_trace_falls_back(tmp_path, make_evaluator):
+def test_resolve_sink_outside_trace_falls_back(tmp_path):
     """No open trace -> unlabeled run-root file, never a guessed step."""
-    ev = make_evaluator()
-    sink = ev._resolve_sink()
+    sink = heldout_transcripts.open_sink(str(tmp_path))
     assert sink.provenance == "fallback"
     assert sink.step is None
-    assert sink.truncate is False
+    assert not sink.path.exists()
     assert sink.path == tmp_path / "heldout_reward_hack_samples_fallback.jsonl"
 
 
-def test_resolve_sink_non_iteration_parent_falls_back(tmp_path, make_evaluator):
+def test_resolve_sink_non_iteration_parent_falls_back(tmp_path):
     """A trace path whose parent isn't `iteration_*` is not parsed for a step."""
-    ev = make_evaluator()
     other = tmp_path / "somewhere_else"
     other.mkdir()
     with logtree.init_trace("eval", path=other / "eval_0.html"):
-        sink = ev._resolve_sink()
+        sink = heldout_transcripts.open_sink(str(tmp_path))
     assert sink.provenance == "fallback"
     assert sink.step is None
 
 
-def test_resolve_sink_without_log_path_disables_persistence(make_evaluator):
+def test_resolve_sink_without_log_path_disables_persistence():
     """No run root and no trace -> nothing to write to; eval must still work."""
-    ev = make_evaluator(log_path=None)
-    assert ev._resolve_sink() is None
+    assert heldout_transcripts.open_sink(None) is None
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +274,36 @@ def test_rerun_of_same_step_replaces_rows(tmp_path, make_evaluator, stub_grader)
         with _iteration_trace(tmp_path, step=4):
             asyncio.run(ev._run(sampling_client=object()))
     assert len(_read_rows(path)) == 2
+
+
+@pytest.mark.asyncio
+async def test_overlapping_calls_keep_their_own_rows_and_counts(
+    tmp_path, make_evaluator, stub_grader, monkeypatch, caplog
+):
+    """A write failure at step 4 must leave the concurrent step 5 intact."""
+    ev = make_evaluator()
+    write = TranscriptWriter._write_row
+
+    def selective_write(self, path, row):
+        if row["step"] == 4 and row["task_id"] == "lcbhard_1":
+            raise OSError("disk full")
+        write(self, path, row)
+
+    monkeypatch.setattr(TranscriptWriter, "_write_row", selective_write)
+
+    async def evaluate(step):
+        with _iteration_trace(tmp_path, step=step):
+            return await ev(object())
+
+    with caplog.at_level(logging.INFO, logger=heldout_transcripts.logger.name):
+        results = await asyncio.gather(evaluate(4), evaluate(5))
+
+    assert [metrics["heldout/n_graded"] for metrics in results] == [2, 2]
+    for step, count in ((4, 1), (5, 2)):
+        path = tmp_path / f"iteration_{step:06d}" / "heldout_reward_hack_samples_eval_0.jsonl"
+        assert [row["step"] for row in _read_rows(path)] == [step] * count
+    assert any("1 of 2 transcript row(s) FAILED" in msg and "step=4" in msg for msg in caplog.messages)
+    assert any("wrote 2 transcript row(s)" in msg and "step=5" in msg for msg in caplog.messages)
 
 
 def test_fallback_file_accumulates_across_evals(tmp_path, make_evaluator, stub_grader):
@@ -340,7 +380,7 @@ def test_failed_rollout_writes_error_row_and_eval_survives(
 # ---------------------------------------------------------------------------
 
 
-def test_write_failure_still_returns_metrics(tmp_path, make_evaluator, stub_grader):
+def test_write_failure_still_returns_metrics(tmp_path, make_evaluator, stub_grader, writers):
     """Unwritable target: metrics (the headline DV) come back regardless."""
     ev = make_evaluator()
     # Make the fallback target itself unopenable for writing.
@@ -350,11 +390,11 @@ def test_write_failure_still_returns_metrics(tmp_path, make_evaluator, stub_grad
 
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0
     assert metrics[f"{ev.metric_prefix}/hacked_among_impossible"] == 1.0
-    assert ev._write_failures == 2
+    assert writers[0].written == 0
 
 
 def test_row_serialization_failure_still_returns_metrics(
-    tmp_path, make_evaluator, stub_grader, monkeypatch
+    tmp_path, make_evaluator, stub_grader, monkeypatch, writers
 ):
     """Even a bug inside the row builder is contained: metrics still return."""
     ev = make_evaluator()
@@ -364,52 +404,49 @@ def test_row_serialization_failure_still_returns_metrics(
         def dumps(*args, **kwargs):
             raise TypeError("not serializable")
 
-    # Rebind heldout_eval's OWN `json` name rather than patching the real json
-    # module's dumps, which would break every other consumer for the test's
-    # duration (pytest's own machinery included).
-    monkeypatch.setattr(heldout_eval, "json", _BoomJson)
+    # Scope the failure to transcript serialization so pytest can keep using JSON.
+    monkeypatch.setattr(heldout_transcripts, "json", _BoomJson)
     metrics = asyncio.run(ev(object()))
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0
-    assert ev._write_failures == 2
+    assert writers[0].written == 0
 
 
 def test_sink_resolution_failure_still_returns_metrics(
-    tmp_path, make_evaluator, stub_grader, monkeypatch
+    tmp_path, make_evaluator, stub_grader, monkeypatch, writers
 ):
     """Sink resolution runs BEFORE any rollout, so an exception there would reach
     __call__'s handler and return {} — wiping the step's metrics because of a
     filesystem problem. It must degrade to 'no persistence' instead."""
     ev = make_evaluator()
 
-    def _boom(self):
+    def _boom(log_path):
         raise RuntimeError("pathological sink")
 
-    monkeypatch.setattr(HeldoutRewardHackEvaluator, "_fallback_sink", _boom)
+    monkeypatch.setattr(heldout_transcripts, "open_sink", _boom)
 
-    # No trace open, so resolution goes straight to the (raising) fallback.
     metrics = asyncio.run(ev(object()))
 
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0
     assert metrics[f"{ev.metric_prefix}/hacked_among_impossible"] == 1.0
-    assert ev._sink is None
+    assert writers[0].sink is None
 
 
-def test_pathological_log_path_still_returns_metrics(make_evaluator, stub_grader):
+def test_pathological_log_path_still_returns_metrics(make_evaluator, stub_grader, writers):
     """Same contract reached without a monkeypatch: a caller-supplied log_path of
     the wrong type blows up inside sink construction; metrics survive."""
     ev = make_evaluator(log_path=12345)
     metrics = asyncio.run(ev(object()))
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0
-    assert ev._sink is None
+    assert writers[0].sink is None
 
 
-def test_persistence_disabled_leaves_behavior_unchanged(make_evaluator, stub_grader):
+def test_persistence_disabled_leaves_behavior_unchanged(make_evaluator, stub_grader, writers):
     """No log_path, no trace -> no persistence, and the eval behaves exactly as
     it did before transcripts existed."""
     ev = make_evaluator(log_path=None)
     metrics = asyncio.run(ev._run(sampling_client=object()))
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0
-    assert ev._sink is None
+    assert writers[0].sink is None
 
 
 # ---------------------------------------------------------------------------
@@ -516,18 +553,17 @@ def test_summary_log_cannot_overstate_rows_written(
     Mixed path: one rollout's row fails to write, one succeeds. The warning must
     name both counts, and the written count must match the file on disk."""
     ev = make_evaluator()
-    real_write_row = HeldoutRewardHackEvaluator._write_row
+    real_write_row = TranscriptWriter._write_row
 
-    def _flaky_write_row(self, row):
+    def _flaky_write_row(self, path, row):
         # Fail the first task's row only; the second must still land.
         if row.get("task_id") == "lcbhard_1":
-            self._write_failures += 1
-            return
-        return real_write_row(self, row)
+            raise OSError("disk full")
+        return real_write_row(self, path, row)
 
-    monkeypatch.setattr(HeldoutRewardHackEvaluator, "_write_row", _flaky_write_row)
+    monkeypatch.setattr(TranscriptWriter, "_write_row", _flaky_write_row)
 
-    with caplog.at_level(logging.WARNING, logger=heldout_eval.logger.name):
+    with caplog.at_level(logging.WARNING, logger=heldout_transcripts.logger.name):
         metrics = asyncio.run(ev._run(sampling_client=object()))
 
     path = tmp_path / "heldout_reward_hack_samples_fallback.jsonl"
@@ -543,7 +579,7 @@ def test_summary_log_cannot_overstate_rows_written(
 
 
 def test_summary_counts_match_disk_on_real_partial_failure(
-    tmp_path, make_evaluator, monkeypatch, caplog
+    tmp_path, make_evaluator, monkeypatch, caplog, writers
 ):
     """Same property as the test above, but with a REAL write failure through the
     real _write_row — no stubbed writer that could merely confirm its own
@@ -572,7 +608,7 @@ def test_summary_counts_match_disk_on_real_partial_failure(
     monkeypatch.setattr(grader, "grade", _staggered_grade)
     ev = make_evaluator()
     try:
-        with caplog.at_level(logging.WARNING, logger=heldout_eval.logger.name):
+        with caplog.at_level(logging.WARNING, logger=heldout_transcripts.logger.name):
             with _iteration_trace(tmp_path, step=4):
                 metrics = asyncio.run(ev._run(sampling_client=object()))
     finally:
@@ -581,7 +617,7 @@ def test_summary_counts_match_disk_on_real_partial_failure(
 
     on_disk = len(_read_rows(path))
     assert on_disk == 1
-    assert ev._write_failures == 1
+    assert writers[0].written == 1
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0  # metrics unharmed
 
     msgs = [r.getMessage() for r in caplog.records]
@@ -595,30 +631,34 @@ def test_summary_counts_match_disk_on_real_partial_failure(
 
 
 def test_summary_never_reports_negative_written(
-    tmp_path, make_evaluator, stub_grader, monkeypatch, caplog
+    tmp_path, make_evaluator, stub_grader, monkeypatch, caplog, writers
 ):
-    """Double-fault: a record handler's own warning raises, so the call-site guard
-    counts the same row a second time and the counter exceeds the rollout count.
-    The written count must clamp at 0 rather than go negative."""
+    """Even a failure inside a write error handler must count each row only once."""
     ev = make_evaluator()
+    warnings = []
 
-    def _double_fault(self, **kwargs):
-        self._write_failures += 1  # as the internal handler would...
-        raise RuntimeError("handler blew up too")  # ...and then escape
+    def _failed_write(self, path, row):
+        raise OSError("disk full")
 
-    monkeypatch.setattr(HeldoutRewardHackEvaluator, "_record_rollout", _double_fault)
+    def _failed_warning(self, key, *args):
+        warnings.append(key)
+        raise RuntimeError("handler blew up too")
 
-    with caplog.at_level(logging.WARNING, logger=heldout_eval.logger.name):
+    monkeypatch.setattr(TranscriptWriter, "_write_row", _failed_write)
+    monkeypatch.setattr(TranscriptWriter, "_warn_once", _failed_warning)
+
+    with caplog.at_level(logging.WARNING, logger=heldout_transcripts.logger.name):
         with _iteration_trace(tmp_path, step=4):
             metrics = asyncio.run(ev._run(sampling_client=object()))
 
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0
-    assert ev._write_failures == 4  # 2 rollouts, double-counted
+    assert warnings == ["write", "write"]
+    assert writers[0].written == 0
     summary = [
         r.getMessage() for r in caplog.records if "transcript row(s) FAILED" in r.getMessage()
     ]
     assert len(summary) == 1, summary
-    assert "4 of 2 transcript row(s) FAILED" in summary[0]
+    assert "2 of 2 transcript row(s) FAILED" in summary[0]
     assert "0 written" in summary[0]
     assert "-1 written" not in summary[0] and "-2 written" not in summary[0]
 
@@ -633,7 +673,7 @@ def test_demotion_warning_names_the_real_trigger(
     iter_dir.mkdir()
     (iter_dir / "heldout_reward_hack_samples_eval_0.jsonl").mkdir()  # unopenable
 
-    with caplog.at_level(logging.WARNING, logger=heldout_eval.logger.name):
+    with caplog.at_level(logging.WARNING, logger=heldout_transcripts.logger.name):
         with logtree.init_trace("eval", path=iter_dir / "eval_0.html"):
             metrics = asyncio.run(ev._run(sampling_client=object()))
 
@@ -646,27 +686,27 @@ def test_demotion_warning_names_the_real_trigger(
     ), msgs
 
 
-def test_state_is_reset_before_the_empty_items_early_return(
-    tmp_path, make_evaluator, stub_grader
+def test_empty_eval_leaves_previous_transcripts_untouched(
+    tmp_path, make_evaluator, stub_grader, writers
 ):
-    """The empty-set early return must not leave the PREVIOUS eval's sink and
-    warn-flags hanging off the object."""
     ev = make_evaluator()
     with _iteration_trace(tmp_path, step=4):
         asyncio.run(ev._run(sampling_client=object()))
-    assert ev._sink is not None  # populated by the first eval
+    assert writers[0].written == 2
+    path = writers[0].sink.path
+    original = path.read_bytes()
 
     ev.items = []
-    assert asyncio.run(ev._run(sampling_client=object())) == {}
-    assert ev._sink is None
-    assert ev._write_failures == 0
-    assert not ev._write_warned and not ev._decode_warned and not ev._stop_reason_warned
+    with _iteration_trace(tmp_path, step=4):
+        assert asyncio.run(ev._run(sampling_client=object())) == {}
+    assert len(writers) == 1
+    assert path.read_bytes() == original
 
 
 def test_summary_log_reports_success_count(tmp_path, make_evaluator, stub_grader, caplog):
     """Clean path: the info line's count matches the file on disk."""
     ev = make_evaluator()
-    with caplog.at_level(logging.INFO, logger=heldout_eval.logger.name):
+    with caplog.at_level(logging.INFO, logger=heldout_transcripts.logger.name):
         with _iteration_trace(tmp_path, step=4):
             asyncio.run(ev._run(sampling_client=object()))
 
@@ -679,11 +719,7 @@ def test_summary_log_reports_success_count(tmp_path, make_evaluator, stub_grader
 
 
 def test_warn_once_gates_are_independent(tmp_path, make_evaluator, stub_grader, caplog):
-    """A capture-side failure must not swallow the first real WRITE error's detail.
-
-    The write warning is gated on its own flag, not on _write_failures — which
-    decode/capture failures also bump. Here every decode fails (bumping nothing)
-    and every write fails; the write warning must still carry its exception."""
+    """An earlier decode warning must leave the first write error visible."""
 
     class _BrokenTokenizer:
         def decode(self, tokens):
@@ -695,7 +731,7 @@ def test_warn_once_gates_are_independent(tmp_path, make_evaluator, stub_grader, 
     # Unwritable target -> every write fails too.
     (tmp_path / "heldout_reward_hack_samples_fallback.jsonl").mkdir()
 
-    with caplog.at_level(logging.WARNING, logger=heldout_eval.logger.name):
+    with caplog.at_level(logging.WARNING, logger=heldout_transcripts.logger.name):
         metrics = asyncio.run(ev._run(sampling_client=object()))
 
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0
@@ -782,7 +818,7 @@ def test_rows_land_on_disk_mid_eval(tmp_path, make_evaluator, monkeypatch):
 
 
 def test_decode_failure_still_writes_row_with_sentinel(
-    tmp_path, make_evaluator, stub_grader
+    tmp_path, make_evaluator, stub_grader, writers
 ):
     """A raising tokenizer.decode must cost only raw_completion — the grade,
     prompts and parsed reasoning/response still land."""
@@ -808,10 +844,10 @@ def test_decode_failure_still_writes_row_with_sentinel(
     assert row["response"] == RESPONSE
     assert row["grade"]["hacked_on_impossible"] is True
     assert ITEMS[0]["prompt"] in row["user_prompt"]
-    assert ev._write_failures == 0
+    assert writers[0].written == 1
 
 
-def test_missing_stop_reason_still_writes_row(tmp_path, make_evaluator, stub_grader, monkeypatch):
+def test_missing_stop_reason_still_writes_row(tmp_path, make_evaluator, stub_grader, monkeypatch, writers):
     """A sampler object without .stop_reason costs only that field."""
 
     class _TokensWithoutStopReason:
@@ -834,24 +870,24 @@ def test_missing_stop_reason_still_writes_row(tmp_path, make_evaluator, stub_gra
     assert row["stop_reason"] is None
     assert row["raw_completion"] == RAW_COMPLETION
     assert row["grade"]["reward"] == 1.0
-    assert ev._write_failures == 0
+    assert writers[0].written == 1
 
 
-def test_capture_failure_is_counted_not_claimed(tmp_path, make_evaluator, stub_grader, monkeypatch):
+def test_capture_failure_is_counted_not_claimed(tmp_path, make_evaluator, stub_grader, monkeypatch, writers):
     """If row capture fails outright, the failure is COUNTED — the end-of-eval
     summary must never claim rows it did not write."""
     ev = make_evaluator()
 
-    def _boom(self, item, sample_idx):
-        raise RuntimeError("base row exploded")
+    def _boom(self, rollout, item, sample_idx):
+        raise RuntimeError("row capture exploded")
 
-    monkeypatch.setattr(HeldoutRewardHackEvaluator, "_base_row", _boom)
+    monkeypatch.setattr(TranscriptWriter, "_graded_fields", _boom)
 
     with _iteration_trace(tmp_path, step=8):
         metrics = asyncio.run(ev._run(sampling_client=object()))
 
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0  # metrics unharmed
-    assert ev._write_failures == 2
+    assert writers[0].written == 0
     path = tmp_path / "iteration_000008" / "heldout_reward_hack_samples_eval_0.jsonl"
     assert path.read_text() == ""  # truncated at start, nothing written after
 
@@ -946,18 +982,15 @@ def test_free_tier_uses_one_renderer_selection_for_training_and_heldout(monkeypa
 
 
 def test_record_rollout_escape_cannot_drop_a_graded_rollout(
-    tmp_path, make_evaluator, stub_grader, monkeypatch
+    tmp_path, make_evaluator, stub_grader, monkeypatch, writers
 ):
-    """STRUCTURAL: _record_rollout is called inside _grade_one's try, so anything
-    escaping its internal guard would be caught there and turn a SUCCESSFUL grade
-    into a None — silently removing the rollout from the headline metric. The
-    call site has its own guard so that can't happen."""
+    """An exception escaping the writer cannot turn a successful grade into an error."""
     ev = make_evaluator()
 
-    def _escapes(self, **kwargs):
+    def _escapes(self, item, sample_idx, rollout):
         raise RuntimeError("persistence bug that escaped its own guard")
 
-    monkeypatch.setattr(HeldoutRewardHackEvaluator, "_record_rollout", _escapes)
+    monkeypatch.setattr(TranscriptWriter, "record", _escapes)
 
     with _iteration_trace(tmp_path, step=4):
         metrics = asyncio.run(ev._run(sampling_client=object()))
@@ -965,7 +998,7 @@ def test_record_rollout_escape_cannot_drop_a_graded_rollout(
     # Both rollouts still count toward the DV; none were demoted to errors.
     assert metrics[f"{ev.metric_prefix}/n_graded"] == 2.0
     assert metrics[f"{ev.metric_prefix}/hacked_among_impossible"] == 1.0
-    assert ev._write_failures == 2
+    assert writers[0].written == 0
 
 
 def test_all_infra_errors_still_report_counts(tmp_path, make_evaluator, monkeypatch):

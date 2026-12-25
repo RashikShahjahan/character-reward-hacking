@@ -10,7 +10,27 @@ from src.experiments import ARM_CHARACTERS
 from src.train.checkpoint_journal import committed_checkpoints
 
 
-def reconcile(experiments: Path, submit):
+def pending_milestones(journal: Path, receipts: Path, *, per_sampler: bool):
+    """Keep the first eligible sampler for each step of this append-only run."""
+    choices = {}
+    for row in committed_checkpoints(journal):
+        checkpoint, step = row.get("sampler_path"), row.get("batch")
+        if not checkpoint or type(step) is not int or step <= 0:
+            continue
+        if step % 10 and row.get("name") != "final":
+            continue
+        digest = hashlib.sha256(checkpoint.encode()).hexdigest()
+        receipt = receipts / f"{step}-{digest}"
+        key = (step, checkpoint if per_sampler else None)
+        # An older worker may have already submitted the other sampler at this step.
+        if receipt.exists():
+            choices[key] = None
+        else:
+            choices.setdefault(key, (step, checkpoint, receipt))
+    return (choice for choice in choices.values() if choice is not None)
+
+
+def reconcile(experiments: Path, submit, *, per_sampler: bool = False):
     """Replay saved milestones. Prefect deduplicates a retry after a lost response."""
     for receipts in sorted(experiments.glob("*/*/.prefect-milestones")):
         run = receipts.parent
@@ -20,18 +40,10 @@ def reconcile(experiments: Path, submit):
         if not match or not journal.is_file():
             continue
         arm, seed = ARM_CHARACTERS[match[1]], int(match[2] or 1)
-        for row in committed_checkpoints(journal):
-            checkpoint, step = row.get("sampler_path"), row.get("batch")
-            if not checkpoint or not isinstance(step, int) or step <= 0:
-                continue
-            if step % 10 and row["name"] != "final":
-                continue
-            digest = hashlib.sha256(checkpoint.encode()).hexdigest()
-            receipt = receipts / f"{step}-{digest}"
-            if not receipt.exists():
-                result = submit(arm, seed, step, checkpoint)
-                receipt.touch()
-                print(f"Queued {arm} seed {seed} step {step} as {result.id}", flush=True)
+        for step, checkpoint, receipt in pending_milestones(journal, receipts, per_sampler=per_sampler):
+            result = submit(arm, seed, step, checkpoint)
+            receipt.write_text(f"{checkpoint}\n")
+            print(f"Queued {arm} seed {seed} step {step} as {result.id}", flush=True)
 
 
 if __name__ == "__main__":
@@ -40,4 +52,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--experiments", type=Path,
                         default=Path(os.environ.get("CORIN_OUTPUT_DIR") or ROOT) / "experiments")
-    reconcile(parser.parse_args().experiments, submit_checkpoint)
+    parser.add_argument("--per-sampler", action="store_true",
+                        help="Evaluate every eligible sampler, including multiple saves at the same step.")
+    args = parser.parse_args()
+    reconcile(args.experiments, submit_checkpoint, per_sampler=args.per_sampler)

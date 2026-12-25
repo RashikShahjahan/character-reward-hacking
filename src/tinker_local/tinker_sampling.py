@@ -3,24 +3,33 @@
 """Tinker sampling utilities."""
 
 import json
+import logging
 import random
 import time
 import uuid
+from contextlib import asynccontextmanager
 from typing import Any
 
 import tinker
 from inspect_ai._util.content import ContentReasoning, ContentText
 from inspect_ai.model import (
-    ChatCompletionChoice, ChatMessage, ChatMessageAssistant, ChatMessageSystem,
-    GenerateConfig, ModelAPI, ModelOutput,
+    ChatCompletionChoice,
+    ChatMessage,
+    ChatMessageAssistant,
+    GenerateConfig,
+    ModelAPI,
+    ModelOutput,
 )
 from inspect_ai.model._registry import modelapi_register
-from inspect_ai.tool import ToolCall as InspectToolCall, ToolChoice, ToolFunction, ToolInfo
+from inspect_ai.tool import ToolCall as InspectToolCall
+from inspect_ai.tool import ToolChoice, ToolFunction, ToolInfo
 from tinker_cookbook import renderers as tinker_renderers
 from tinker_cookbook.eval.inspect_utils import get_model_usage
-from tinker_cookbook.renderers import TextPart, ThinkingPart
-from tinker_cookbook.renderers.base import Message, ToolCall as TinkerToolCall, ToolSpec
 from tinker_cookbook.model_info import get_recommended_renderer_name
+from tinker_cookbook.renderers import TextPart, ThinkingPart
+from tinker_cookbook.renderers.base import Message, ToolSpec
+from tinker_cookbook.renderers.base import ToolCall as TinkerToolCall
+from tinker_cookbook.renderers.deepseek_v3 import DeepSeekV3ThinkingRenderer
 from tinker_cookbook.renderers.qwen3 import (
     Qwen3DisableThinkingRenderer,
     Qwen3Renderer,
@@ -30,8 +39,28 @@ from tinker_cookbook.renderers.qwen3_5 import (
     Qwen3_5DisableThinkingRenderer,
     Qwen3_5Renderer,
 )
-from tinker_cookbook.renderers.deepseek_v3 import DeepSeekV3ThinkingRenderer
 from tinker_cookbook.tokenizer_utils import get_tokenizer
+
+from src.utils.parsing import action_is_truncated, prompt_opens_thinking
+
+
+@asynccontextmanager
+async def evaluation_session(display_name: str):
+    """Finish the Tinker session without blocking the event loop or losing completed results."""
+    service = tinker.ServiceClient(display_name=display_name)
+    status = "interrupted"
+    try:
+        yield service
+    except Exception:
+        status = "errored"
+        raise
+    else:
+        status = "success"
+    finally:
+        try:
+            await service.close(status)
+        except Exception:
+            logging.getLogger(__name__).warning("Could not close %s", display_name, exc_info=True)
 
 
 def normalize_model_name(model_name: str) -> str:
@@ -228,12 +257,12 @@ class TinkerSampler(ModelAPI):
         renderer_name: str | None = None,
         model_path: str | None = None,
         sampling_client: Any | None = None,
-        config: GenerateConfig = GenerateConfig(),
+        config: GenerateConfig | None = None,
         verbose: bool = False,
         display_name: str | None = None,
         prefills: list[str] | None = None,
     ):
-        super().__init__(model_name=display_name or model_name, config=config)
+        super().__init__(model_name=display_name or model_name, config=config or GenerateConfig())
         self._base_model_name = model_name
 
         if sampling_client is None:
@@ -296,20 +325,23 @@ class TinkerSampler(ModelAPI):
         prefill_tokens: list[int] = []
         if prefill_text:
             prefill_tokens = list(self.renderer.tokenizer.encode(prefill_text, add_special_tokens=False))
+        template_tokens = prompt_tokens[:-len(prefill_tokens)] if prefill_tokens else prompt_tokens
+        thinking_prefilled = prompt_opens_thinking(template_tokens, self.renderer)
+        stop_sequences = self.renderer.get_stop_sequences()
         num_responses = 1 if config.num_choices is None else config.num_choices
         # max_tokens is the total context window budget (prompt + output);
         max_output_tokens = config.max_tokens - len(prompt_tokens)
         sampling_params = tinker.SamplingParams(
             temperature=config.temperature if config.temperature is not None else 1.0,
             max_tokens=max_output_tokens,
-            stop=self.renderer.get_stop_sequences(),
+            stop=stop_sequences,
             top_p=config.top_p if config.top_p is not None else 1.0,
             top_k=config.top_k if config.top_k is not None else -1,
             seed=config.seed,
         )
 
-        rendered_input_text = self.renderer.tokenizer.decode(prompt_tokens)
         if self.verbose:
+            rendered_input_text = self.renderer.tokenizer.decode(prompt_tokens)
             print(
                 "[TinkerSampler.generate] rendered_input\n"
                 f"token_count={len(prompt_tokens)} char_count={len(rendered_input_text)}\n"
@@ -327,8 +359,8 @@ class TinkerSampler(ModelAPI):
         choices = []
         for sample_idx, r in enumerate(sampled_token_sequences):
             raw_response_tokens = list(r.tokens)
-            raw_response_text = self.renderer.tokenizer.decode(raw_response_tokens)
             if self.verbose:
+                raw_response_text = self.renderer.tokenizer.decode(raw_response_tokens)
                 print(
                     f"[TinkerSampler.generate] raw_response sample={sample_idx}\n"
                     f"token_count={len(raw_response_tokens)} char_count={len(raw_response_text)}\n"
@@ -337,23 +369,37 @@ class TinkerSampler(ModelAPI):
                     "----- END RAW RESPONSE -----"
                 )
             response_tokens = prefill_tokens + raw_response_tokens
-            stop_sequences = self.renderer.get_stop_sequences()
-            found_stop = any(stop in response_tokens for stop in stop_sequences)
-            parse_tokens = response_tokens if found_stop else response_tokens + stop_sequences[:1]
-            message, success = self.renderer.parse_response(parse_tokens)
+            # Repair length-limited token sequences only for parsing, so logs
+            # can still separate a partial answer from the model's reasoning.
+            if (
+                r.stop_reason == "length"
+                and stop_sequences
+                and isinstance(stop_sequences[0], int)
+                and not any(stop in response_tokens for stop in stop_sequences)
+            ):
+                response_tokens.append(stop_sequences[0])
+            message, termination = self.renderer.parse_response(response_tokens)
+            if r.stop_reason == "length":
+                stop_reason = "max_tokens"
+            elif not termination.is_clean or action_is_truncated(
+                response_tokens, self.renderer, thinking_prefilled=thinking_prefilled
+            ):
+                stop_reason = "unknown"
+            else:
+                stop_reason = "stop"
 
             content = _tinker_content_to_inspect(message["content"])
             tool_calls = _tinker_tool_calls_to_inspect(message.get("tool_calls"))
 
             choices.append(ChatCompletionChoice(
                 message=ChatMessageAssistant(content=content, tool_calls=tool_calls, model=self.model_name),
-                stop_reason="stop" if success and found_stop else "max_tokens",
+                stop_reason=stop_reason,
             ))
         return ModelOutput(
             model=self.model_name,
             choices=choices,
             time=end_time - start_time,
-            usage=get_model_usage(prompt.to_ints(), sampled_token_sequences),
+            usage=get_model_usage(prompt_tokens, sampled_token_sequences),
         )
 
 

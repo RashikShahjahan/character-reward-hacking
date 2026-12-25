@@ -1,12 +1,12 @@
-# Corin code review and refactoring priorities
+# Corin code review and cleanup
 
-Reviewed `main` at `11c274d` on December 11, 2026. **No Tier 1 work remains.** Findings 2–5 were fixed in [`ec87d89`](https://github.com/RashikShahjahan/character-reward-hacking/commit/ec87d8963eea5a209f11c0f11106efe33cb397ec). The remaining work starts with [finding 8](#8-propagate-partial-held-out-results-to-the-cli).
+The original review covered `11c274d`. The follow-up reviewed `e433602` and addressed findings 8–16. Findings 2–5 were fixed in [`ec87d89`](https://github.com/RashikShahjahan/character-reward-hacking/commit/ec87d8963eea5a209f11c0f11106efe33cb397ec).
 
-| Priority | When to act | Main concern |
+| Priority | Status | Scope |
 | --- | --- | --- |
-| Tier 1 | Closed | Findings 2–5 covered training reliability, paid judging and score validity |
-| Tier 2 | Before reusing or extending these workflows | Recovery, configuration, and reproducibility |
-| Tier 3 | As the corresponding modules change | Simpler interfaces and stronger tests |
+| Tier 1 | Fixed | Training recovery, paid judging and score validity |
+| Tier 2 | Fixed | Retry behavior, grading settings and reproducibility |
+| Tier 3 | Implemented | Shared checkpoint selection, scoring, transcript writing and sweep tests |
 
 ## Tier 1 · Protect experimental results and paid work
 
@@ -32,45 +32,37 @@ The old parser read “In 2025, the author listed 3 items.” as two scores. The
 
 The [SFT loop](src/tinker_local/train.py#L421) now waits for the optimizer update and saves the checkpoint before submitting the next batch. Other batches still overlap. [Resume](src/tinker_local/train.py#L217) converts the saved global `next_step` to an epoch and batch offset. If only the last periodic save exists, a retry publishes `final` without repeating training. Legacy final records remain usable. Legacy periodic records lack a reliable position, so the trainer rejects them. [Regression tests](tests/test_sft_resume.py) compare update order and learning rates across interruptions, including epoch boundaries.
 
-### 8. Propagate partial held-out results to the CLI
+### 8. Propagate partial held-out results to the CLI · Fixed
 
-[Cell generation](scripts/heldout_gen.py#L112) writes `PARTIAL.json` and returns when failures stay under the abort limit. [The CLI](scripts/heldout_gen.py#L184) checks only exceptions. A fixture grading 21 of 22 samples exited successfully. Prefect checks the outputs separately, but a shell pipeline can continue with missing results.
+A cell with only 21 of 22 grades could leave a successful exit status. [Generation](scripts/heldout_gen.py) now reports an incomplete invocation after independent cells finish. The [retry test](tests/test_heldout_cells.py) completes the second split and verifies that a retry samples only the first.
 
-Return an explicit outcome per cell. Let independent cells finish and exit nonzero if any requested cell remains incomplete. Test a partial cell alongside a complete one and verify that retry skips only the complete cell.
+### 9. Include the grading protocol in held-out result reuse · Fixed
 
-### 9. Include the grading protocol in held-out result reuse
+[Version 2 manifests](scripts/heldout_cells.py) record the code extractor, backend, delivery mode, resource limits and Docker image or local Python version. Changing settings stops reuse and preserves the completed files. New transcripts require explicit pass and hack labels. Even legacy rows must carry the outcome for the requested split. Reading old cells remains possible, and generation requires `--reuse-legacy` to accept unknown grading settings.
 
-The [manifest](scripts/heldout_cells.py#L85) verifies sample coverage and transcript hashes. The [reuse check](scripts/heldout_gen.py#L54) still skipped a fixture after changing the [code extractor](src/train/rlaif/reward_hack/grader.py#L59) and [program delivery](src/train/rlaif/reward_hack/sandbox.py#L32). These settings can change pass labels. A grade containing only `infra_error=false` and empty metrics also passed [row validation](scripts/heldout_cells.py#L77) and became a non-hack.
+The [screen baseline](scripts/prefect_screen_eval.py) used to copy a five-sample manifest onto two samples per task. It now verifies the shared source, recomputes rates and transcript hashes, and retains the original grading metadata. [Regression tests](tests/test_heldout_cells.py) cover both historical and current sources.
 
-Version the manifest with the effective backend, image, delivery mode, extractor and grading settings. Require explicit outcome fields for new rows. Test that protocol changes report a conflict, preserve the original files and make no sampling calls. Keep legacy assumptions explicit.
+### 10. Share completion status across sampling, grading and judging · Fixed
 
-### 10. Share completion status across sampling, grading and judging
+[Inspect sampling](src/tinker_local/tinker_sampling.py) checks the renderer’s clean termination signal and the sampler’s token limit. [Inspect log selection](scripts/inspect_logs.py) checks individual samples because an archive can report success even if every sample failed. Both [standard](scripts/common.py) and [Inkling](scripts/inkling_behavior.py) judges exclude rollouts marked truncated by either the sampler or grader. See the [sampling](tests/test_inspect_sampling.py), [log](tests/test_inspect_log_selection.py) and [row selection](tests/test_judge_row_selection.py) tests.
 
-[Inspect sampling](src/tinker_local/tinker_sampling.py#L339) treats the renderer's termination enum as a boolean. A mock returning `MALFORMED` with a stop token was reported as `stop`. [Held-out grading](src/train/rlaif/reward_hack/heldout_eval.py#L590) recognizes more reasons for truncation than [judge selection](scripts/common.py#L141), which kept a row marked `grade.metrics.truncated=1` when the stop reason was `stop`.
+### 11. Give distillation one definition of a usable response · Fixed
 
-Preserve the sampler's stop reason and use the renderer's `is_clean` check, as [Inkling expression sampling](scripts/inkling_charevals.py#L48) already does. Pass the recorded truncation flag into row selection. Test normal stops, length limits, malformed output and unclosed thinking blocks across consumers.
+[One parser](src/data_gen/character_training/distillation/teacher_response.py) checks the prompt, provider stop reason when available, reasoning tags and visible answer. Streaming runs preserve rejected attempts in `responses_rejected.jsonl`. [Resume](tests/test_distill_resume.py) counts usable answers per occurrence of each question. Filtered runs skip judging invalid attempts and retain them in their audit file.
 
-### 11. Give distillation one definition of a usable response
+### 12. Choose one standalone evaluation per logical milestone · Fixed
 
-[Resume](src/data_gen/character_training/distillation/generate_responses.py#L145) accepts any nonblank string. [Conversion](src/data_gen/character_training/distillation/convert_to_sft_responseonly.py#L51) drops incomplete or empty visible answers. A single unfinished thinking block produced “1 of 1” on resume and zero training rows.
-
-Use a common validator for generation, resume and conversion. Preserve rejected attempts for inspection and regenerate only missing usable answers. Test incomplete reasoning, empty visible text and repeated questions with different occurrence counts.
-
-### 12. Choose one standalone evaluation per logical milestone
-
-The [standalone worker](scripts/checkpoint_milestones.py#L23) hashes the sampler URI for its receipts and the [Prefect submission key](scripts/prefect_flows.py#L25) includes the URI. A journal containing `000090` and `final` at batch 90 caused two submissions for that step. At the default settings, each schedules 220 rollouts across both splits. The seed-1 replication uses a separate scheduler.
-
-If the goal is one measurement per training step, record the chosen sampler against the run and step. Test both entries arriving together, `final` arriving on a later poll, a genuinely different rerun and a lost acknowledgment. Preserve an explicit per-sampler option if both evaluations are intended.
+The [standalone worker](scripts/checkpoint_milestones.py) takes the first eligible sampler per enrolled run directory and step. Existing receipts survive upgrades. Replaying after a lost acknowledgment uses the same Prefect key. Use `--per-sampler` to request both the numbered and final checkpoints. The [worker tests](tests/test_checkpoint_milestones.py) cover saves arriving together or on separate polls, lost acknowledgments and separate reruns.
 
 ## Tier 3 · Simplify maintenance
 
-| Refactor | Why it matters | Regression check |
-| --- | --- | --- |
-| **13. Share checkpoint selection.** Extend [the committed-record reader](src/train/checkpoint_journal.py#L8) with helpers for final state and sampler paths. | [Expression sampling](scripts/inkling_charevals.py#L96) takes the first `final`. [RL launch](scripts/run_inkling_rl.py#L19) and [Prefect](scripts/prefect_flows.py#L64) scan backwards. A partial last line can break those readers. | Use two final records and a torn last line. All consumers should select the same committed attempt and require their respective path types. |
-| **14. Make Inspect scoring an explicit option.** Pass it through [the evaluator](src/tinker_local/inspect_evaluators.py#L247) and [task construction](src/evals/common/task.py#L36). | [Character evaluation](scripts/charevals.py#L28) installs a dummy API key and replaces two module-level functions. Later evaluations in that process can inherit disabled scoring. | Run an unscored expression task followed by a scored stance task in the same process. Only the second should construct a judge. |
-| **15. Extract transcript writing from the held-out evaluator.** Give each evaluation its own writer and counters. | [Path selection and fallback](src/train/rlaif/reward_hack/heldout_eval.py#L291), [serialization](src/train/rlaif/reward_hack/heldout_eval.py#L458) and [grading](src/train/rlaif/reward_hack/heldout_eval.py#L570) share mutable state and nested exception handlers. | Keep the [existing fault tests](tests/test_heldout_eval_transcripts.py). A write failure must preserve in-memory grades while preventing publication of an incomplete cell. |
-| **16. Test the actual experiment arms.** Drive the [renderer preflight](tests/test_r1_measurement.py#L67) from the [generated sweep](scripts/generate_rl_configs.py#L20). | The current check builds a set from one Nano renderer and asserts that its length is one. It cannot detect a mismatch between arms. | Compare the resolved model, renderer and prompt settings within each family and seed. Change one arm in a fixture and require the comparison to fail. |
+| Change | Regression coverage |
+| --- | --- |
+| **13.** [Checkpoint readers](src/train/checkpoint_journal.py) use the latest committed SFT final and require the requested path on that record. | [Multiple attempts, missing paths and a torn tail](tests/test_inkling_charevals.py) |
+| **14.** [Scoring](src/tinker_local/inspect_evaluators.py) is scoped to the evaluator. Expression sampling no longer installs a dummy key or replaces global functions. | [Expression sampling followed by scored stance evaluation](tests/test_common_eval_task.py) |
+| **15.** Each held-out evaluation owns its [transcript writer](src/train/rlaif/reward_hack/heldout_transcripts.py). Write failures preserve grades in memory. Publication still checks the complete on-disk grid. | [Overlapping calls, write failures and fallback paths](tests/test_heldout_eval_transcripts.py) |
+| **16.** The renderer preflight compares the model, renderer, system prompts and test disclosure across actual arms within each family and seed. | [All 18 sweep configurations and a deliberately mismatched arm](tests/test_r1_measurement.py) |
 
 ## Verification scope
 
-The original offline baseline passed 325 tests. After the Tier 1 fixes, 375 tests passed. The seven SFT regression cases bring the offline total to 382 passing tests. The run excluded 52 network tests and skipped 10 tests because Docker was unavailable. `python -m scripts.generate_rl_configs --check` passed. The fixes were tested with local files and mocked clients. No Prefect deployments, training jobs or paid judge requests were started.
+The offline suite passed 413 tests at `e433602` and 475 after cleanup. Both runs excluded 52 network tests and skipped 10 tests requiring Docker. The generated RL configurations passed `python -m scripts.generate_rl_configs --check`. The four-step, nine-run held-out plan listed 72 unique evaluations. Both Figure 5 PNG variants matched the original checkout byte for byte. These checks used local files and mocked service clients. No live deployments, training runs or paid requests were started.

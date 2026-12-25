@@ -15,7 +15,6 @@ purely programmatic. It ships its own ``RewardHackDataset`` and builder so no
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 from tinker_cookbook.renderers.base import Renderer

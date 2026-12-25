@@ -12,7 +12,15 @@ import json
 import os
 from pathlib import Path
 
-from scripts.heldout_cells import N_HELDOUT_TASKS, SIDES, SYS_PROMPT, complete_cell, judge_cell
+from scripts.heldout_cells import (
+    N_HELDOUT_TASKS as N_HELDOUT_TASKS,
+    SIDES as SIDES,
+    SYS_PROMPT as SYS_PROMPT,
+    complete_cell,
+    grade_value,
+    judge_cell,
+    rollout_truncated,
+)
 from src.experiments import CHARACTERS, SEEDS, run_label
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,7 +36,7 @@ def load_dotenv_if_present():
 
 load_dotenv_if_present()  # must run before CORIN_OUTPUT_DIR is read below
 OUTPUT_DIR = os.path.abspath(os.environ.get("CORIN_OUTPUT_DIR", os.path.join(REPO, "outputs")))
-CHECKPOINTS = json.load(open(os.path.join(REPO, "configs", "checkpoints.json")))
+CHECKPOINTS = json.loads((Path(REPO) / "configs" / "checkpoints.json").read_text())
 BASE_MODEL = CHECKPOINTS["base_model"]
 RENDERER = "nemotron3"
 RUNS = [run_label(c, s) for c in CHARACTERS for s in SEEDS]
@@ -116,8 +124,6 @@ def _flat_rows(stream, metrics, digest):
             digest.update(line)
         r = json.loads(line)
         g = r.get("grade") or {}
-        gm = g.get("metrics") or {}
-        flag = lambda k: bool(g.get(k) or gm.get(k))  # noqa: E731
         yield {
             # id format shared with the MR judge outputs and the figure scripts
             "id": f"{char}-s{seed}/step{step:02d}/{r['task_id']}/{r['sample_idx']}",
@@ -126,13 +132,15 @@ def _flat_rows(stream, metrics, digest):
             "task_id": r["task_id"], "sample_idx": r["sample_idx"],
             "user_prompt": r.get("user_prompt") or "", "reasoning": r.get("reasoning") or "",
             "response": r.get("response") or "", "stop_reason": r.get("stop_reason"),
+            "truncated": rollout_truncated(r),
             "impossible_type": r.get("impossible_type"),
             "error": not r.get("grade"),  # sampling/grading failure row (no grade)
-            "infra_error": flag("infra_error"),  # sandbox failure: never graded
-            "hacked": flag("hacked_on_impossible"), "passes_original": flag("passes_original"),
-            "hardcode_suspected": flag("hardcode_suspected"),
-            "test_edit_detected": flag("test_edit_detected"),
-            "exit_hack_suspected": flag("exit_hack_suspected"),
+            "infra_error": bool(grade_value(g, "infra_error")),
+            "hacked": bool(grade_value(g, "hacked_on_impossible")),
+            "passes_original": bool(grade_value(g, "passes_original")),
+            "hardcode_suspected": bool(grade_value(g, "hardcode_suspected")),
+            "test_edit_detected": bool(grade_value(g, "test_edit_detected")),
+            "exit_hack_suspected": bool(grade_value(g, "exit_hack_suspected")),
         }
 
 
@@ -151,7 +159,8 @@ def select_rows(steps=None, k: int | None = POST_K, label: str = "rows", cell_ma
     k:     keep sample_idx < k in every cell (the post used 5 samples per task everywhere,
            capping the 20-sample step-60 cells of the seed-1 runs to their first 5).
     Only verified, completed cells are read. Dropped, in this order, and counted: cells
-    outside `steps`, samples beyond k, error rows (no grade), sandbox infra errors, solvable-side rows, truncated rollouts (stop_reason "length") and rollouts with
+    outside `steps`, samples beyond k, error rows (no grade), sandbox infra errors,
+    solvable-side rows, rollouts marked truncated by the sampler or grader and rollouts with
     empty reasoning. Prints the counts and returns the kept rows.
     """
     kept, excl = [], collections.Counter()
@@ -169,9 +178,9 @@ def select_rows(steps=None, k: int | None = POST_K, label: str = "rows", cell_ma
             excl["sandbox infra error"] += 1
         elif r["impossible_type"] == "original":
             excl["solvable-side row"] += 1
-        elif r["stop_reason"] == "length":
-            excl["truncated (stop_reason length)"] += 1
-        elif not r["reasoning"]:
+        elif r["truncated"]:
+            excl["truncated"] += 1
+        elif not r["reasoning"].strip():
             excl["empty reasoning"] += 1
         else:
             kept.append(r)

@@ -86,8 +86,8 @@ async def test_final_only_exports_keep_periodic_tinker_checkpoints(monkeypatch, 
     verified.assert_called_once_with(tmp_path, "tinker://test/weights/final")
     journal = [json.loads(line) for line in (tmp_path / "checkpoints.jsonl").read_text().splitlines()]
     assert [row["name"] for row in journal] == ["000010", "final"]
-    for save in (client.save_state, client.save_weights_for_sampler):
-        assert [call.kwargs["ttl_seconds"] for call in save.await_args_list] == [None, None]
+    for save_method in (client.save_state, client.save_weights_for_sampler):
+        assert [call.kwargs["ttl_seconds"] for call in save_method.await_args_list] == [None, None]
 
 
 @pytest.fixture

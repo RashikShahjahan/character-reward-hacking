@@ -6,9 +6,8 @@ import sys
 from pathlib import Path
 
 
-_script_dir = Path(__file__).parent
-_project_root = _script_dir.parent.parent.parent.parent
-sys.path.insert(0, str(_project_root))
+if not __package__:  # Also support direct execution from outside the checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from src.data_gen.character_training.config import CharacterTrainingConfig, load_character_training_config
 from src.data_gen.character_training.model_sampling import sample_completion
@@ -142,18 +141,15 @@ def parse_questions(response: str, existing: list[str], dedup_threshold: float =
     response = re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL)
     response = re.sub(r"<think>.*", "", response, flags=re.DOTALL)
     new_questions = []
-    lines = [l.strip() for l in response.strip().split("\n") if l.strip()]
-
-    for line in lines:
+    for line in response.splitlines():
         # Match numbered lines: "1.", "1)", "1:", "**1.**", "1 -", etc.
         match = re.match(r'^[\*\s]*(\d+)[\.\)\:\-\*]+\s*(.+)$', line)
         if match:
             message = match.group(2).strip()
             # Remove trailing/leading markdown or quotes
             message = re.sub(r'^[\*\`\"]+|[\*\`\"]+$', '', message).strip()
-            if message and len(message) > 10:
-                if not too_similar(message, existing + new_questions, dedup_threshold):
-                    new_questions.append(message)
+            if len(message) > 10 and not too_similar(message, existing + new_questions, dedup_threshold):
+                new_questions.append(message)
 
     return new_questions
 

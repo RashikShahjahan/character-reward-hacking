@@ -170,6 +170,6 @@ def test_merged_corpus_schema_contract():
         pytest.skip("no merged corpora on disk yet")
     for path in merged:
         want_thinking = "gptoss120b" in path.parent.name
-        rows = [json.loads(l) for l in path.read_text().splitlines()]
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
         assert len(rows) == 1050, f"{path}: {len(rows)} rows"
         assert all(r["enable_thinking"] is want_thinking for r in rows), path

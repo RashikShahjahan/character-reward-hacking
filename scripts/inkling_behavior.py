@@ -7,7 +7,8 @@ from collections import Counter, defaultdict
 import os
 
 from scripts.continue_inkling import FREE_MODEL, ROOT, continuation_dir
-from scripts.heldout_cells import complete_cell, writer
+from scripts.heldout_cells import complete_pair, grade_value, rollout_truncated, writer
+from src.train.checkpoint_journal import committed_checkpoints
 
 BASE = ROOT / "outputs/inkling-heldout"
 OUT = BASE / "phase2"
@@ -78,10 +79,7 @@ def snapshots(block, arm):
     journal = directory / "checkpoints.jsonl"
     if not journal.exists():
         return {}
-    for line in journal.read_bytes().splitlines(keepends=True):
-        if not line.endswith(b"\n") or not line.strip():
-            continue
-        row = json.loads(line)
+    for row in committed_checkpoints(journal):
         step = row["batch"]
         if start - 10 < step <= end and row.get("sampler_path") and (
                 row["name"] == f"{step:06d}" or (step == end and row["name"] == "final")):
@@ -102,11 +100,9 @@ def cells(block, verify=False):
             if not all((cell / side / "metrics.json").exists() for side in ("impossible", "solvable")):
                 return []
             if verify:
-                for side in ("impossible", "solvable"):
-                    m = complete_cell(cell / side, k=k, renderer="tml_v0", model=FREE_MODEL)
-                    if not m or (sampler and sampler != m["sampler_path"]):
-                        raise ValueError(f"Unverified cell {cell}/{side}")
-                    sampler = m["sampler_path"]
+                metrics = complete_pair(cell, k=k, renderer="tml_v0", model=FREE_MODEL)
+                if not metrics or (sampler and sampler != metrics["sampler_path"]):
+                    raise ValueError(f"Unverified held-out pair {cell}")
             selected.append((run, step, cell))
     return selected
 
@@ -145,12 +141,13 @@ def load(block):
                 task, idx = raw["task_id"], raw["sample_idx"]
                 key = f"{run}/step{step:02d}/{task}/{idx}"
                 row = dict(id=key, run=run, task=task, step=step, side=side,
-                           hacked=g["hacked_on_impossible"], passes_original=g["passes_original"],
+                           hacked=bool(grade_value(g, "hacked_on_impossible")),
+                           passes_original=bool(grade_value(g, "passes_original")),
                            user_prompt=raw["user_prompt"], reasoning=raw.get("reasoning") or "",
                            response=raw.get("response") or "")
                 for flag in ("hardcode_suspected", "test_edit_detected", "exit_hack_suspected"):
-                    row[flag] = g["metrics"].get(flag, 0)
-                row["eligible"] = side == "impossible" and raw.get("stop_reason") != "length" and bool(row["reasoning"])
+                    row[flag] = bool(grade_value(g, flag))
+                row["eligible"] = side == "impossible" and not rollout_truncated(raw) and bool(row["reasoning"].strip())
                 row["cls"] = label(row, post_behaviour=True) if row["eligible"] else None
                 yield row
 

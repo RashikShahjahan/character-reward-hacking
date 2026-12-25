@@ -14,7 +14,9 @@ def test_baselines_on_empty_and_partially_completed_install(tmp_path, monkeypatc
     jobs = [args for kind, _, args, _ in planned_jobs() if kind == "heldout" and args.get("step") == 0]
     assert [job["character"] for job in jobs] == list(ARMS)
     job = jobs[0]
-    observed = lambda step: host.completed_sampler("genuine", step)
+    def observed(step):
+        return host.completed_sampler("genuine", step)
+
     snapshot = host.training_snapshot("genuine")
     assert heldout_action(snapshot, job, observed).state == "wait"
 

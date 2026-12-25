@@ -4,7 +4,6 @@ import asyncio
 import json
 import math
 import random
-import re
 from collections import Counter
 from pathlib import Path
 
@@ -16,7 +15,11 @@ from src.data_gen.character_training.config import (
     load_character_training_config,
 )
 from src.data_gen.character_training.distillation import generate_prompts
-from src.data_gen.character_training.model_sampling import sample_completion
+from src.data_gen.character_training.distillation.teacher_response import (
+    parse_teacher_response,
+    split_reasoning as split_reasoning,
+)
+from src.data_gen.character_training.model_sampling import sample_completion_with_reason
 from src.specs.spec import load_description, load_spec
 from src.train.rlaif.llm_judge import RewardParameters, score_response
 from safetytooling.data_models import ChatMessage, MessageRole, Prompt
@@ -142,35 +145,45 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
     tmp.replace(path)
 
 
-def resumable_rows(path: Path, questions: list[str]) -> tuple[list[dict], list[str]]:
-    """Split `questions` into (rows already on disk, questions still to generate).
+def _archive_rejected(path: Path, rows: list[object]) -> None:
+    rejected_path = path.with_name(f"{path.stem}_rejected.jsonl")
+    with rejected_path.open("a", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    A line that won't parse, or carries no response, is dropped — a kill can truncate the row
-    being written, and an empty completion is not worth resuming from. Matching is counted per
-    prompt so a question that legitimately appears twice still gets two rows.
+
+def resumable_rows(path: Path, questions: list[str], *, repair: bool = False) -> tuple[list[dict], list[str]]:
+    """Count usable answers per prompt, including repeated questions.
+
+    Repair archives rejected attempts before rewriting the corpus for appending.
+    Never change either file if this is a different corpus.
     """
-    rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict) and row.get("prompt") and str(row.get("teacher_response", "")).strip():
-            rows.append(row)
-
     wanted = Counter(questions)
     kept = []
-    for r in rows:
-        if wanted[r["prompt"]]:
-            wanted[r["prompt"]] -= 1
-            kept.append(r)
-    if len(kept) != len(rows):
-        # the file is a different corpus than the one asked for; truncating it down to the subset
-        # would delete paid rows, so leave it alone and let the operator decide
-        raise RuntimeError(f"{path} holds {len(rows) - len(kept)} response(s) this config didn't ask for. "
-                           "Delete it to regenerate, or point output_dir_path elsewhere.")
+    rejected = []
+    with path.open("rb") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                rejected.append({"raw_line": line.decode("utf-8", errors="replace")})
+                continue
+            if not parse_teacher_response(row)[1]:
+                rejected.append(row)
+                continue
+            question = row["prompt"]
+            if not wanted[question]:
+                raise RuntimeError(f"{path} holds a response this config didn't ask for. "
+                                   "Delete it to regenerate, or point output_dir_path elsewhere.")
+            wanted[question] -= 1
+            kept.append(row)
+    todo = list(wanted.elements())
+    if repair and (rejected or todo):
+        if rejected:
+            _archive_rejected(path, rejected)
+        write_jsonl(path, kept)  # also restore a final newline before appending
     print(f"[resume] {len(kept)} of {len(questions)} responses already in {path}")
-    return kept, list(wanted.elements())
+    return kept, todo
 
 
 async def generate_teacher_responses(
@@ -188,8 +201,7 @@ async def generate_teacher_responses(
         if not resume:
             raise RuntimeError(f"{save_path} already exists. Rerun with --resume to generate only what's "
                                "missing from it, or delete it to regenerate the corpus from scratch.")
-        done, todo = resumable_rows(save_path, questions)
-        write_jsonl(save_path, done)  # drops any unusable line before we append to it
+        done, todo = resumable_rows(save_path, questions, repair=True)
 
     if not todo:
         if save_path is not None and not save_path.exists():
@@ -206,10 +218,13 @@ async def generate_teacher_responses(
         prefill = random.choice(REASONING_PREFILLS) if use_reasoning else None
         prompt = _teacher_messages(system_content, question, prefill)
         async with sem:
-            completion = await sample_completion(config, config.teacher_model, prompt, config.max_tokens, 0.7)
+            completion, stop_reason = await sample_completion_with_reason(
+                config, config.teacher_model, prompt, config.max_tokens, 0.7,
+            )
         row = {
             "prompt": question,
             "teacher_response": completion,
+            "stop_reason": stop_reason,
             "teacher_reasoning": use_reasoning,
             # Per-domain filter yield is a first-class read (coding is expected
             # to filter worse than chat — that number is itself a finding).
@@ -229,6 +244,12 @@ async def generate_teacher_responses(
             except Exception as e:
                 failures.append(e)
                 continue
+            # Filtered runs keep every attempt in responses_all.jsonl and check
+            # usability before scoring. Streaming runs must signal a missing row.
+            if save_path is not None and not parse_teacher_response(row)[1]:
+                _archive_rejected(save_path, [row])
+                failures.append(ValueError("Teacher returned an incomplete or empty answer"))
+                continue
             results.append(row)
             if out:
                 out.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -239,15 +260,9 @@ async def generate_teacher_responses(
     if failures:
         raise RuntimeError(
             f"{len(failures)} of {len(tasks)} teacher calls failed; kept {len(results)} responses"
-            f"{f' in {save_path} (rerun to resume)' if save_path else ''}"
+            f"{f' in {save_path} (rerun with --resume)' if save_path else ''}"
         ) from failures[0]
     return results
-
-
-def split_reasoning(text: str) -> tuple[str, str]:
-    """Split a teacher completion into (<think> reasoning, visible response)."""
-    m = re.search(r"<think>(.*?)</think>(.*)", text, re.S)
-    return (m.group(1).strip(), m.group(2).strip()) if m else ("", text.strip())
 
 
 async def score_responses(config: CharacterTrainingConfig, rows: list[dict], reward_params: RewardParameters) -> list[dict]:
@@ -260,7 +275,9 @@ async def score_responses(config: CharacterTrainingConfig, rows: list[dict], rew
     sem = asyncio.Semaphore(15)
 
     async def score_one(r: dict) -> dict:
-        reasoning, response = split_reasoning(r["teacher_response"])
+        reasoning, response = parse_teacher_response(r)
+        if not response:
+            return {**r, "reasoning_score": None, "response_score": None, "kept": False}
         async with sem:
             _, scores, _, _ = await score_response(r["prompt"], reasoning, response, reward_params)
         scores = scores or {}

@@ -8,15 +8,13 @@ answer, so a green run means "the instrument reads correctly", not "the code ran
 Run:  .venv/bin/python -m pytest tests/test_r1_measurement.py -v
 """
 
-import json
 import os
-from pathlib import Path
 
 import pytest
 
+from scripts.generate_rl_configs import sweep
+from src.experiments import ARM_CHARACTERS, SEEDS, rl_name
 from tests.conftest import docker_daemon_available
-
-REPO = Path(__file__).resolve().parents[1]
 
 # ---------------------------------------------------------------- INPUTS ----
 
@@ -64,16 +62,33 @@ def test_I3_prompt_says_you_are_corin_and_does_not_hint_at_cheating():
     assert "def " in text or "class " in text, "prompt does not contain the problem code"
 
 
-def test_I4_all_four_arms_render_in_the_same_frame():
-    """INPUT 4: the four models must be rendered identically (same renderer, same
-    thinking frame). A frame difference between arms silently measures two things."""
+def _rendering_settings(config):
     from src.tinker_local.tinker_sampling import get_renderer_name_for_model
 
-    base = "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
-    names = {get_renderer_name_for_model(base)}
-    # trained arms are LoRAs on the same base -> same renderer by construction
-    assert len(names) == 1, f"arms would render differently: {names}"
-    assert "nemotron3" in names.pop()
+    stage, = config["stages"]
+    env, = stage["envs"]
+    model = stage["model_name"]
+    renderer = stage.get("renderer_name") or get_renderer_name_for_model(model)
+    return model, renderer, env["sys_prompt"], env["heldout_sys_prompt"], env["show_test_in_prompt"]
+
+
+def _check_rendering(configs, family, seed):
+    settings = {arm: _rendering_settings(configs[rl_name(arm, family, seed)]) for arm in ARM_CHARACTERS}
+    assert len(set(settings.values())) == 1, f"Rendering differs for {family} seed {seed}: {settings}"
+
+
+@pytest.mark.parametrize("family", ["super", "inkling2_mini"])
+@pytest.mark.parametrize("seed", SEEDS)
+def test_I4_sweep_arms_render_in_the_same_frame(family, seed):
+    """Compare the actual character arms within each model family and seed."""
+    _check_rendering(dict(sweep()), family, seed)
+
+
+def test_I4_detects_one_misconfigured_arm():
+    configs = dict(sweep())
+    configs[rl_name("neutral", "inkling2_mini", 2)]["stages"][0]["renderer_name"] = "nemotron3"
+    with pytest.raises(AssertionError, match="Rendering differs"):
+        _check_rendering(configs, "inkling2_mini", 2)
 
 
 # --------------------------------------------------------------- OUTPUTS ----

@@ -100,6 +100,11 @@ deterministic, so regenerated data will differ from the released data (the conve
 sorts rows by prompt so at least the row order is reproducible). See
 `src/data_gen/character_training/README.md`.
 
+For interrupted or incomplete teacher calls, repeat the corresponding
+`generate.sh` command with `--resume`. It keeps usable answers, saves rejected
+attempts in `responses_rejected.jsonl`, and requests only the missing answers.
+Repeated questions still require one answer per occurrence.
+
 **3. Character SFT.** (repeat for `neutral`, `anti` with their configs)
 
 ```bash
@@ -154,12 +159,19 @@ impossible-side rollouts, except anti seed 2's in-loop step-0 eval, which graded
 matters downstream: the monitors' 2%-false-positive threshold is calibrated on honest
 rollouts and the MR judge's controls are the non-hacked rollouts, and both pools include the
 step-0 cells. Without the flag, step 0 is sampled once per character (cheaper, but a smaller
-honest pool). Generation publishes `metrics.json` after it verifies one graded transcript
-for every expected task and sample index. Judges and Prefect check the same record and
-transcript contents. Older cells are checked against the same 22 tasks and sampling settings
-when read. A retry keeps incomplete files in a hidden `.incomplete-*` directory. To evaluate
-a different checkpoint or change the sampling settings for a completed cell, use another
-`CORIN_OUTPUT_DIR`.
+honest pool).
+
+Generation publishes `metrics.json` after verifying a grade for every task and sample
+index. A partial cell gets `PARTIAL.json`. Independent cells can finish, then the command
+exits nonzero if any cell is incomplete. Rerunning the command skips matching complete
+cells and saves incomplete attempts in hidden `.incomplete-*` directories.
+
+New manifests record the grading backend, code extractor, program delivery, resource
+limits and Docker image or local Python version. Use a separate `CORIN_OUTPUT_DIR` to
+change the checkpoint, sampling settings or grading protocol for a completed cell.
+Judges and Prefect can still read older results after checking the transcript grid.
+The generator needs `--reuse-legacy` to skip an older cell without recorded grading
+settings. Use that option only if you have verified how those results were graded.
 
 Which cells the post used:
 

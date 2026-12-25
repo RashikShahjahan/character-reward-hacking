@@ -21,26 +21,19 @@ import json
 import logging
 import os
 
+from scripts.common import (
+    BASE_MODEL,
+    OUTPUT_DIR,
+    REPO,
+    RUNS,
+    load_dotenv_if_present,
+    load_expression_evals,
+    tinker_path,
+)
 from scripts.inspect_logs import request_full_log, verify_full_logs
 from src.experiments import checkpoint_label
-from scripts.common import BASE_MODEL, OUTPUT_DIR, REPO, RUNS, load_dotenv_if_present, load_expression_evals, tinker_path
 
 load_dotenv_if_present()
-# judge_scorer builds an Anthropic client at task construction even though score=False -> no calls are made
-os.environ.setdefault("ANTHROPIC_API_KEY", "unused-scoring-disabled")
-
-def _disable_scoring():
-    import inspect_ai
-
-    import src.tinker_local.inspect_evaluators as ie
-    orig = ie.eval_async
-
-    async def no_score(*a, **kw):
-        kw["score"] = False
-        return await orig(*a, **kw)
-    ie.eval_async = no_score
-    inspect_ai.eval_async = no_score
-
 
 BASE_NAMES = {"corin": "Corin", "nemotron": "Nemotron"}
 
@@ -64,6 +57,7 @@ def run_one(run, step, limit, checkpoint=None, base=None):
             continue
         p["spec_file"] = os.path.join(REPO, p["spec_file"])
         p["sys_prompt_model_name"] = BASE_NAMES[base] if base else "Corin"
+        p["score"] = False
         if limit is not None:
             p["limit"] = limit
         todo.append(p)
@@ -90,7 +84,6 @@ def main():
     a = ap.parse_args()
     if a.checkpoint and a.all:
         ap.error("--checkpoint needs a single --run")
-    _disable_scoring()
     if a.base:
         run_one(None, 0, a.limit, base=a.base)
         return

@@ -1,6 +1,5 @@
 """Tests for get_eval_steps function."""
 
-import pytest
 from src.tinker_local.train import get_eval_steps
 
 

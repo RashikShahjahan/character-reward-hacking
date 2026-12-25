@@ -2,20 +2,53 @@ import json
 import sys
 from zipfile import ZipFile
 
+import pytest
+
 from scripts import charevals_aggregate, charevals_judge
 from scripts.inspect_logs import latest_full_log, request_full_log
 
 
-def make_log(directory, name, checkpoint, *, status="success", limit=None, completed=1):
-    sample = dict(id="1", input="q", output={"choices": [{"message": {"content": name}}]})
-    header = {"status": status, "results": {"total_samples": 1, "completed_samples": completed},
-              "eval": {"metadata": {"model_path": checkpoint}, "config": {"limit": limit},
-                       "task_args": {"prompts_dir_name": "open_ended_qs", "judge_model": "fixture"}}}
+def make_log(
+    directory, name, checkpoint, *, status="success", limit=None, completed=1,
+    stop_reason=None, error=None, size=1, prompts="open_ended_qs",
+):
+    choice = {"message": {"content": name}}
+    if stop_reason is not None:
+        choice["stop_reason"] = stop_reason
+    sample = {"id": "1", "input": "q", "output": {"choices": [choice]}, "error": error}
+    header = {
+        "status": status,
+        "eval": {
+            "metadata": {"model_path": checkpoint},
+            "config": {"limit": limit},
+            "dataset": {"samples": size},
+            "task_args": {"prompts_dir_name": prompts, "judge_model": "fixture"},
+        },
+    }
+    if completed is not None:
+        header["results"] = {"total_samples": size, "completed_samples": completed}
     path = directory / (name + ".eval")
     with ZipFile(path, "w") as log:
         log.writestr("header.json", json.dumps(header))
         log.writestr("samples/1.json", json.dumps(sample))
     return path
+
+
+@pytest.mark.parametrize("completed", [None, 1])
+@pytest.mark.parametrize("reason", ["model_length", "length", "max_tokens", "unknown"])
+def test_skip_incomplete_choices_even_in_successful_logs(tmp_path, completed, reason):
+    previous = make_log(tmp_path, "01", "a", stop_reason="stop")
+    make_log(tmp_path, "02", "a", completed=completed, stop_reason=reason)
+    assert latest_full_log(tmp_path) == previous
+
+
+def test_logs_without_results_require_complete_samples(tmp_path):
+    make_log(tmp_path, "01", "a", completed=None, error={"message": "malformed generation"})
+    make_log(tmp_path, "02", "a", completed=None, size=2)
+    make_log(tmp_path, "03", "a", completed=None, prompts="heldout_cheat_stance")
+    assert latest_full_log(tmp_path) is None
+    legacy = make_log(tmp_path, "04", "a", completed=None)
+    assert latest_full_log(tmp_path) == legacy
 
 
 def test_selection_survives_other_attempts_through_aggregation(tmp_path, monkeypatch):

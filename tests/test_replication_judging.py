@@ -27,7 +27,7 @@ def write_cell(run, step, sampler, *, reasoning="thinking", k=5, **settings):
         rows = sample_rows(side, k)
         for row in rows:
             row["reasoning"] = reasoning
-            row["grade"]["hacked_on_impossible"] = True
+            row["grade"].update(hacked_on_impossible=side == "impossible", passed_mutated=True)
             row["renderer_name"] = settings.get("renderer", row["renderer_name"])
         write_rows(directory, rows)
         publish(directory, dict(metrics(directory, k), sampler_path=sampler, **settings))

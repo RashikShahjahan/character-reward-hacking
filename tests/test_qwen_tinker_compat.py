@@ -1,8 +1,8 @@
-import pytest
 import asyncio
 import json
 
 import numpy as np
+import pytest
 import tinker
 from inspect_ai._util.content import ContentReasoning, ContentText
 from inspect_ai.model import ChatMessageAssistant, ChatMessageUser, GenerateConfig
@@ -16,8 +16,6 @@ from src.tinker_local.tinker_sampling import (
 )
 from src.train.sft import MixedJsonlBuilder
 
-
-
 pytestmark = pytest.mark.network  # every test here downloads a HF tokenizer
 
 
@@ -30,6 +28,7 @@ class _NoStopSamplingClient:
         tokens = self.tokenizer.encode(self.response_text, add_special_tokens=False)
         seq = tinker.SampledSequence(
             stop_reason="length",
+            sequence_id="test-sequence",
             tokens_np=np.array(tokens, dtype=np.int32),
             logprobs_np=np.array([-0.1] * len(tokens), dtype=np.float32),
         )
